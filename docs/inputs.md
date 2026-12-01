@@ -2,18 +2,63 @@
 
 SafeSADF reads the input formats of [SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE)
 (its `docs/inputs.md` describes them in full) and extends some of them for
-pattern modes. Every SafeDSE input file is a valid SafeSADF input and
-describes the static case: one mode in which every pattern component fires.
+pattern modes. Every input file in SafeDSE's `data/` directory that SafeSADF
+reads loads (a test checks this when `SAFEDSE` points to a SafeDSE checkout)
+and describes the static case: one mode in which every pattern component fires.
 
-*Status: the parsers are planned. The extensions below are the designed
-format; element and field names may still change when they are implemented,
-and this document will then be updated.* Until then, models are built in
-Python with `evaluate.bag` (see [usage.md](usage.md#python-interface)).
+*Status: the parsers of the SafeDSE formats and the problem file are
+implemented (`safesadf.model`). The extensions for pattern modes (the
+`detector`, `variants` and `reactions` keys, mode-specific WCET keys, failure
+rates, process safety times, `type="fsmsadf"` applications) and the pattern
+catalogue are the designed format below; element and field names may still
+change when they are implemented, and this document will then be updated.*
 
 ## Problem file
 
 A small YAML file names the input files of one problem instance, so that a
-problem is passed around as one path.
+problem is passed around as one path. Relative paths are relative to the
+problem file. `load_problem(path)` reads the file and everything it names into
+an immutable `Problem`.
+
+```yaml
+name: rasta_mixed                    # optional; default: the file name without extension
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml         # optional: no period bounds
+safety: ../safety_rasta.xml          # optional: every actor SIL 0, fault model random_hw
+cost_model: ../cost_model.xml        # optional: the cost terms need it
+```
+
+`applications`, `platform` and `wcet` are required; any other key is an error.
+`data/problems/` holds one problem file per combination of the shipped inputs.
+
+What reading checks, beyond each file's own format
+([reasons](design.md#input-checks)):
+
+- every application graph is consistent and connected, and application names
+  are unique;
+- an actor named in the safety specification exists, as `actor` (every
+  application's actor of that name) or `application.actor` (which takes
+  precedence);
+- the cost profile that the safety specification names exists in the cost
+  model; without a name, the cost model's default profile applies;
+- every actor has a WCET entry for at least one core type and mode of the
+  platform; the error names the `<mapping>` element to add;
+- a constraints file names at least one application of the problem (names of
+  other applications are ignored, so one file can serve several problems).
+
+The parsers are stricter than SafeDSE's where SafeDSE assumed a value
+silently: a channel's port must exist and have the right direction; port rates
+are required; execution times, WCETs and rates must be whole numbers; a second
+WCET entry for the same task type, core type and mode is an error, not an
+overwrite; boolean attributes are `true` or `false`; a cost profile has a
+multiplier for every SIL 0 to 4; a core model that appears twice in a platform
+is declared identically both times.
+
+Every malformed input raises `InputError` with a message of the form
+`file: <element name='...'>: what is wrong`, for example
+`app.xml: <channel name='ch'>: srcPort='x': actor 'a' has no such port`.
 
 ## Reused and added
 

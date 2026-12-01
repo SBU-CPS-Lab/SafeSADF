@@ -1,0 +1,6 @@
+# Single-rate JPEG encoder: the unfolded form of jpeg_sdf_mixed.
+applications: [../apps/d_jpegEnc1.hsdf.xml]
+platform: ../platform/mixed.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml
+cost_model: ../cost_model.xml

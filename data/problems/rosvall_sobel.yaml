@@ -1,0 +1,6 @@
+# Rosvall and Sander benchmark (see ../README.md): one application.
+applications: [../rosvall/a_sobel.hsdf.xml]
+platform: ../rosvall/platform.xml
+wcet: ../rosvall/WCETs.xml
+constraints: ../rosvall/desConst.xml
+cost_model: ../cost_model.xml

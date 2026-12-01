@@ -1,0 +1,7 @@
+# As rasta_mixed on a platform whose cores cannot be partitioned.
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed_noiso.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml
+safety: ../safety_rasta.xml
+cost_model: ../cost_model.xml

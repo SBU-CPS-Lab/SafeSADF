@@ -1,0 +1,6 @@
+# JPEG on the cores of jpeg_sdf_mixed, each alone on its own card.
+applications: [../apps/d_jpegEnc1.sdf.xml]
+platform: ../platform/mixed_flat.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml
+cost_model: ../cost_model.xml

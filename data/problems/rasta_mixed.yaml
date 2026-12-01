@@ -1,0 +1,7 @@
+# RASTA on the card-based platform with a mixed-criticality safety specification.
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml
+safety: ../safety_rasta.xml
+cost_model: ../cost_model.xml

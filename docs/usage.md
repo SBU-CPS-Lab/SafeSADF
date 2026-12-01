@@ -47,9 +47,29 @@ python3 -m venv .venv
 ```bash
 .venv/bin/pytest                    # everything
 .venv/bin/pytest -m "not sdf3"      # only tests that do not call SDF3
+.venv/bin/pytest tests/test_inputs.py   # the input readers
 ```
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
+
+## Reading inputs
+
+```python
+from safesadf.model import load_problem
+
+problem = load_problem("data/problems/rasta_mixed.yaml")
+app = problem.applications[0]
+app.name, len(app.actors), len(app.channels)            # ('c_rasta', 7, 15)
+len(problem.platform.slots), len(problem.platform.fcrs)  # 22 candidate cores on 7 candidate cards
+problem.required_sil("c_rasta", "frontEnd")              # 3
+problem.wcet_of("c_rasta", "backEnd", "cortexR", "standard")   # 133; None would forbid the binding
+```
+
+The format of the problem file and of the files it names is in
+[inputs.md](inputs.md). A malformed input raises `InputError` with the file and
+the element at fault. Every file in `data/` and every problem in
+`data/problems/` loads in the test suite. To also check that every XML input of
+a SafeDSE checkout loads, run `SAFEDSE=/path/to/SafeDSE .venv/bin/pytest tests/test_inputs.py`.
 
 ## Python interface
 

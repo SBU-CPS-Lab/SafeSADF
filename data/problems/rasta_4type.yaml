@@ -1,0 +1,7 @@
+# RASTA on a platform with four core types (cortexR, ppcE200, cortexM, sparcLEON).
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed_4type.xml
+wcet: ../WCETs_4type.xml
+constraints: ../desConst.xml
+safety: ../safety_fm_both.xml
+cost_model: ../cost_model.xml

@@ -1,0 +1,7 @@
+# Sobel with a SIL requirement; this table also holds WCETs for pattern components.
+applications: [../rosvall/a_sobel.hsdf.xml]
+platform: ../rosvall/platform.xml
+wcet: ../rosvall/WCETs_pat.xml
+constraints: ../rosvall/desConst.xml
+safety: ../safety_sobel3.xml
+cost_model: ../cost_model.xml

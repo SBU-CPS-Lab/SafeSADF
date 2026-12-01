@@ -1,0 +1,218 @@
+"""A problem instance: the input files of one design problem, read and checked
+together, and the YAML file that names them.
+
+A problem file lists the files by key; relative paths are relative to the
+problem file (docs/inputs.md#problem-file)::
+
+    name: rasta_mixed                      # optional, default: the file name
+    applications: [../apps/c_rasta.hsdf.xml]
+    platform: ../platform/mixed.xml
+    wcet: ../WCETs_mixed.xml
+    constraints: ../desConst.xml           # optional
+    safety: ../safety_rasta.xml            # optional
+    cost_model: ../cost_model.xml          # optional
+
+Reading a problem checks what no single file can: the actors that the safety
+specification names exist, the cost profile it names exists, every actor has a
+WCET entry on some core type of the platform, and every graph is consistent
+(docs/design.md#input-checks).
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+
+import yaml
+
+from .constraints import DesignConstraints, parse_constraints
+from .cost import CostModel, CostProfile, parse_cost_model
+from .errors import InputError
+from .platform import Platform, parse_platform
+from .safety import SafetySpec, parse_safety
+from .sdf import SdfActor, SdfGraph, parse_sdf
+from .wcet import WcetTable, parse_wcet
+
+REQUIRED_KEYS = ("applications", "platform", "wcet")
+OPTIONAL_KEYS = ("name", "constraints", "safety", "cost_model")
+
+
+@dataclass(frozen=True)
+class Problem:
+    """The immutable input of analysis and search.
+
+    ``sources`` maps an input (``"platform"``, ``"wcet"``, ...) to the file it
+    was read from; it only improves messages and is empty for a problem built
+    in memory.
+    """
+    name: str
+    applications: tuple[SdfGraph, ...]
+    platform: Platform
+    wcet: WcetTable
+    constraints: DesignConstraints = DesignConstraints({})
+    safety: SafetySpec = SafetySpec()
+    cost_model: CostModel | None = None
+    sources: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "applications", tuple(self.applications))
+        object.__setattr__(self, "sources", MappingProxyType(dict(self.sources)))
+        self._check()
+
+    # ---- lookups ---------------------------------------------------------
+    def application(self, name: str) -> SdfGraph:
+        for g in self.applications:
+            if g.name == name:
+                return g
+        raise KeyError(f"no application named {name!r}; have {[g.name for g in self.applications]}")
+
+    def required_sil(self, app: str, actor: str) -> int:
+        """The SIL the safety specification requires of an actor: its entry
+        ``app.actor``, else its entry ``actor`` (which names the actor in every
+        application that has one), else the default."""
+        sil = self.safety.sil
+        return sil.get(f"{app}.{actor}", sil.get(actor, self.safety.default_sil))
+
+    def period_bound(self, app: str) -> int | None:
+        return self.constraints.period_bound(app)
+
+    @property
+    def cost_profile(self) -> CostProfile | None:
+        """The profile that prices development: the one the safety
+        specification names, else the cost model's default; ``None`` without
+        a cost model."""
+        if self.cost_model is None:
+            return None
+        name = self.safety.cost_profile or self.cost_model.default_profile
+        if name is None:
+            raise InputError(f"{self._src('safety')} names no cost profile and "
+                             f"{self._src('cost_model')} marks none as default")
+        return self.cost_model.profile(name)
+
+    def wcet_key(self, app: str, actor: str) -> str:
+        a = self.application(app).actor(actor)
+        return self.wcet.key_for(a.name, a.type)
+
+    def wcet_of(self, app: str, actor: str, core_type: str, mode: str) -> int | None:
+        """The WCET of an actor on a core type in a mode; ``None`` when the
+        table has no entry, which forbids the binding."""
+        return self.wcet.get(self.wcet_key(app, actor), core_type, mode)
+
+    # ---- checks ----------------------------------------------------------
+    def _src(self, key: str) -> str:
+        return self.sources.get(key, {"wcet": "the WCET table", "safety": "the safety specification",
+                                      "cost_model": "the cost model",
+                                      "constraints": "the design constraints",
+                                      "platform": "the platform"}[key])
+
+    def _check(self) -> None:
+        if not self.applications:
+            raise InputError("a problem needs at least one application")
+        names = [g.name for g in self.applications]
+        for n in names:
+            if names.count(n) > 1:
+                raise InputError(f"two applications are named {n!r}; names must be unique")
+        for g in self.applications:
+            g.repetition_vector()
+        self._check_safety()
+        self._check_constraints()
+        for g in self.applications:
+            for a in g.actors:
+                self._check_wcet(g, a)
+
+    def _check_safety(self) -> None:
+        actors = {a.name for g in self.applications for a in g.actors}
+        qualified = {f"{g.name}.{a.name}" for g in self.applications for a in g.actors}
+        for key in self.safety.sil:
+            if key not in actors and key not in qualified:
+                raise InputError(f"{self._src('safety')}: names actor {key!r}, which is in no "
+                                 f"application. Known actors: {sorted(actors)}")
+        if self.cost_model is not None and self.safety.cost_profile is not None \
+                and self.safety.cost_profile not in self.cost_model.profiles:
+            raise InputError(f"{self._src('safety')}: cost_profile={self.safety.cost_profile!r} "
+                             f"is not a profile of {self._src('cost_model')}; available: "
+                             f"{sorted(self.cost_model.profiles)}")
+
+    def _check_constraints(self) -> None:
+        # A constraints file may serve several problems, so applications it names
+        # that this problem lacks are ignored; one that matches none is a mistake.
+        named = set(self.constraints.period)
+        have = {g.name for g in self.applications}
+        if named and not named & have:
+            raise InputError(f"{self._src('constraints')}: names {sorted(named)}, "
+                             f"none of which is an application of this problem {sorted(have)}")
+
+    def _check_wcet(self, graph: SdfGraph, actor: SdfActor) -> None:
+        key = self.wcet.key_for(actor.name, actor.type)
+        for ct in self.platform.core_types:
+            if any(self.wcet.get(key, ct.model, m.name) is not None for m in ct.modes):
+                return
+        first = self.platform.core_types[0]
+        raise InputError(
+            f"{self._src('wcet')}: no WCET for actor {graph.name}.{actor.name} (key {key!r}) on "
+            f"any core type of platform {self.platform.name!r}, so it cannot be bound anywhere. "
+            f'Add <mapping task_type="{key}"><wcet processor="{first.model}" '
+            f'mode="{first.modes[0].name}" wcet="..."/></mapping>')
+
+
+def load_problem(path: str | Path) -> Problem:
+    """Read a problem file and the input files it names.
+
+    Raises :class:`InputError` naming the file and the element at fault.
+    """
+    path = Path(path)
+    spec = _read_yaml(path)
+    base = path.parent
+
+    def file(key: str, value: object) -> str:
+        if not isinstance(value, str) or not value:
+            raise InputError(f"{key!r} must be a file name", path=str(path))
+        return str(base / value)
+
+    sources: dict[str, str] = {}
+    try:
+        apps_value = spec["applications"]
+        if not isinstance(apps_value, list) or not apps_value:
+            raise InputError("'applications' must be a list of file names", path=str(path))
+        app_files = [file("applications", v) for v in apps_value]
+        for key in ("platform", "wcet", "constraints", "safety", "cost_model"):
+            if key in spec:
+                sources[key] = file(key, spec[key])
+        name = spec.get("name", path.stem)
+        if not isinstance(name, str) or not name:
+            raise InputError("'name' must be a string", path=str(path))
+        return Problem(
+            name=name,
+            applications=tuple(parse_sdf(f) for f in app_files),
+            platform=parse_platform(sources["platform"]),
+            wcet=parse_wcet(sources["wcet"]),
+            constraints=parse_constraints(sources["constraints"]) if "constraints" in sources
+            else DesignConstraints({}),
+            safety=parse_safety(sources["safety"]) if "safety" in sources else SafetySpec(),
+            cost_model=parse_cost_model(sources["cost_model"]) if "cost_model" in sources else None,
+            sources=sources)
+    except InputError as e:
+        # an error from the cross-checks names no file of its own: it is the problem's
+        raise e.located(str(path)) from None
+
+
+def _read_yaml(path: Path) -> dict:
+    try:
+        spec = yaml.safe_load(path.read_text())
+    except FileNotFoundError:
+        raise InputError("file not found", path=str(path)) from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise InputError(f"cannot be read ({e})", path=str(path)) from None
+    except yaml.YAMLError as e:
+        raise InputError(f"not valid YAML ({e})", path=str(path)) from None
+    if not isinstance(spec, dict):
+        raise InputError("a problem file is a mapping of keys to file names", path=str(path))
+    unknown = sorted(set(spec) - set(REQUIRED_KEYS) - set(OPTIONAL_KEYS))
+    if unknown:
+        raise InputError(f"unknown key {unknown[0]!r}; the keys are "
+                         f"{list(REQUIRED_KEYS + OPTIONAL_KEYS)}", path=str(path))
+    missing = [k for k in REQUIRED_KEYS if k not in spec]
+    if missing:
+        raise InputError(f"missing key {missing[0]!r}", path=str(path))
+    return spec

@@ -18,6 +18,11 @@ Contents
   - [Analysis kernel](#analysis-kernel)
   - [Period of a scenario](#period-of-a-scenario)
   - [Takeover latency](#takeover-latency)
+- [Inputs](#inputs)
+  - [Input checks](#input-checks)
+  - [Platform and fault containment](#platform-and-fault-containment)
+  - [WCET table and forbidden bindings](#wcet-table-and-forbidden-bindings)
+  - [Cost profiles](#cost-profiles)
 - [Search](#search)
 - [Independent checker](#independent-checker)
 - [Reuse from SafeDSE](#reuse-from-safedse)
@@ -167,6 +172,86 @@ may be lost as well, so this time is more than the lengthening of the
 takeover iteration alone. The definition, and whether SDF3's latency analysis
 or the checker's max-plus analysis computes it, will be fixed before it is
 implemented.
+
+---
+
+## Inputs
+
+The inputs are SafeDSE's formats ([inputs.md](inputs.md)). The parsers live in
+`safesadf.model`; each module says in its docstring which SafeDSE code it is
+derived from.
+
+### Input checks
+
+*Implemented.* An input is checked when it is read, not when it is first used:
+a wrong input then fails with the file and the element at fault, instead of
+producing a plausible number far from its cause. Concretely:
+
+- Data classes are immutable and validate their structure on construction
+  (unique names, channel endpoints that exist, positive rates), so a problem
+  built in memory, as generated graphs will be, meets the same rules as one
+  read from files. Errors that the data class raises are completed with file
+  and element by the parser that read the file.
+- A graph must be consistent and connected. The repetition vector of a
+  disconnected graph is defined only up to a scale factor per component, so
+  accepting it would let an arbitrary factor into the analysis.
+- A safety specification may name an actor plainly (it then applies to the
+  actor of that name in every application, as in SafeDSE, where the names are
+  one flat namespace) or as `application.actor`, which takes precedence. An
+  actor that exists nowhere is an error: a misspelt name would silently leave
+  the default SIL in force.
+- A design-constraints file may name applications that a problem does not
+  contain, because SafeDSE's files serve several instances; one that names
+  none of the problem's applications is an error.
+- Without a safety specification every actor has SIL 0 and the fault model is
+  `random_hw`, as in SafeDSE. Without a cost model there is no cost profile;
+  SafeDSE's built-in fallback table is not carried over, so that the sourced
+  `cost_model.xml` stays the one place where multipliers are written down.
+- Latency constraints and the tactic table of SafeDSE are not read.
+
+### Platform and fault containment
+
+*Implemented.* A platform is read into the cards (fault containment regions,
+FCRs) that may be bought and the flat tuple of candidate core slots they
+expand to; the search decides which are used. The flat DeSyDe dialect has no
+notion of fault containment, so each processor becomes its own single-core
+FCR: the conservative reading, which never asserts an independence that the
+input did not claim, and which keeps results comparable with published DeSyDe
+numbers.
+
+Two defaults come from SafeDSE: a core type without `max_sil` can be certified
+to SIL 4 (a default of 0 would make every SIL requirement unsatisfiable on a
+DeSyDe platform, which has no such attribute), and the memory of a core type
+whose modes carry different values (DeSyDe puts it on the modes) is the
+largest of them. A core model that appears twice must be declared identically.
+The symmetry classes of slots that SafeDSE computes for its constraint model
+are not carried over; the genome of the search does not use them.
+
+### WCET table and forbidden bindings
+
+*Implemented.* The WCET table is the only source of execution times for
+analysis. An entry is keyed by task type, core type and mode; the core type
+`default` serves every core type that has no entry of its own. A missing entry
+forbids that binding, which is a restriction of the mapping and not an error:
+an accelerator with an entry for one actor excludes every other actor. It is
+an error for an actor to have no entry on any core type, because the actor
+could not be bound anywhere; the message names the element to add.
+Substituting a scaled nominal time for a missing entry is not offered: it is
+how unpublishable numbers get into results.
+
+The key of an actor is its name when the table has that key, else its type.
+DeSyDe's tables key on actor names, the components that patterns add on task
+types.
+
+### Cost profiles
+
+*Implemented (reading); the cost terms are planned.* The per-SIL development
+cost multipliers differ greatly between published sources (up to a factor of 3
+at SIL 3), so the profile is an experimental variable: the question to ask is
+whether the best architecture changes when the profile changes. The cost model
+holds several profiles with their sources in the comments of
+`data/cost_model.xml`; the safety specification names the one to use, else the
+profile marked as default applies.
 
 ---
 

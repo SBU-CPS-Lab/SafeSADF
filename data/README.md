@@ -1,0 +1,37 @@
+# Data
+
+Input files for tests and examples, in the formats described in
+[docs/inputs.md](../docs/inputs.md).
+
+## Origin
+
+All files except `problems/` and this file are copies of the inputs of
+[SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
+relative paths, with their comments unchanged. Two consequences:
+
+- Comments that point to `docs/inputs.md` or `docs/design.md` refer to the
+  SafeDSE documentation, not to this repository.
+- Files that SafeSADF does not read are not copied: latency constraints, the
+  pattern catalogue and the tactic table.
+
+The benchmark inputs in `rosvall/` and `apps/` (`c_rasta` and `d_jpegEnc1`) are
+derived from DeSyDe (Rosvall and Sander, ACM TODAES 2017); the license notice
+is in [NOTICE](../NOTICE). The per-SIL cost multipliers in `cost_model.xml`
+cite their sources in its comments.
+
+## Provenance of the numbers
+
+- `rosvall/WCETs.xml`, `rosvall/platform.xml`, `rosvall/desConst.xml`: from the
+  DeSyDe benchmark. `WCETs_pat.xml` adds entries for pattern components.
+- `WCETs_mixed.xml`, `WCETs_3type.xml`, `WCETs_4type.xml`: generated from
+  nominal execution times scaled by the mode's cycle factor. They are
+  scaffolding, not measurements, and say so in their headers.
+- `platform/`: SafeDSE records no source for the prices, power, areas and
+  maximum SILs of its example platforms; treat them as illustrative.
+- `safety_*.xml`: SIL requirements without a source; illustrative.
+
+## Problem files
+
+`problems/*.yaml` name the input files of one problem instance each
+(docs/inputs.md#problem-file). They combine the inputs as SafeDSE's example
+instances do.

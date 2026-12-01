@@ -46,7 +46,10 @@ here but not written.
 | Module | Responsibility | Status |
 |---|---|---|
 | `model/fsmsadf.py` | FSM-SADF model: scenarios, channels with named persistent tokens, FSM; validation on construction | done |
-| `model/` (parsers) | application graphs (SDF, FSM-SADF), platform, WCET table, safety specification, cost model, catalogue; `load_problem` | planned |
+| `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification, cost model, design constraints | done |
+| `model/problem.py` | `Problem` and `load_problem`: the problem file, and the checks across inputs | done |
+| `model/errors.py` | `InputError`: file, element and reason of a malformed input | done |
+| `model/` (catalogue, FSM-SADF application input) | pattern catalogue with modes; applications with scenarios of their own | planned |
 | `patterns/superpose.py` | guarded superposition at SDF level: component slots, guards, placement relations | planned |
 | `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
 | `design.py` | the explicit design and its JSON form | planned |
@@ -92,12 +95,20 @@ class AnalysisBackend(Protocol):
 
 # evaluate/evaluator.py
 Evaluator(backend=None).timing(model) -> Timing(throughput, period: Mapping[str, float])
+
+# model/ (all immutable; a malformed input raises InputError)
+load_problem(path) -> Problem(name, applications, platform, wcet, constraints, safety, cost_model)
+Problem.required_sil(app, actor), .period_bound(app), .cost_profile,
+        .wcet_key(app, actor), .wcet_of(app, actor, core_type, mode) -> int | None
+SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}
+Platform(name, templates, fcrs, slots, core_types, bus)       # slots: one per candidate core
+WcetTable.get(task_type, core_type, mode) -> int | None       # None: the binding is forbidden
+SafetySpec, CostModel, CostProfile, DesignConstraints          # see docs/inputs.md
 ```
 
 Planned:
 
 ```python
-model.load_problem(path) -> Problem
 patterns.superpose(problem) -> Superposition
 patterns.health_scenarios(problem, design) -> scenarios and state machine
 Design (design.py), Design.to_json() / Design.from_json()
@@ -137,6 +148,7 @@ The JSON form of a design is the interface between search and checker.
 
 ```
 src/safesadf/   the package
+data/           input files for tests and examples (SafeDSE's inputs, problem files)
 tests/          pytest suite; tests marked sdf3 call the SDF3 tools
 tools/          build_sdf3.sh
 docs/           this documentation

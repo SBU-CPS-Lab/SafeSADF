@@ -25,8 +25,10 @@ cost model.
 Early development. Implemented: the FSM-SADF model, binding-aware scenario
 graphs (one static-order cycle per core), the analysis interface with its
 SDF3 implementation, and the timing part of the evaluator (guaranteed
-throughput and per-scenario period). The input parsers, pattern templates
-with modes, decoder, search and checker are designed (see
+throughput and per-scenario period), and the readers of SafeDSE's input
+formats with the problem file that combines them (`safesadf.model.load_problem`,
+example inputs in `data/`). The pattern templates with modes, decoder, search
+and checker are designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 
 ## Quick start

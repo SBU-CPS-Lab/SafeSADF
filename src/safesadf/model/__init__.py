@@ -1,6 +1,27 @@
 """Immutable input data and the FSM-SADF model.
 
-Implemented: :mod:`safesadf.model.fsmsadf`. Planned: parsers for application
-graphs, platforms, WCET tables, safety specifications, cost models and the
-pattern catalogue, and the problem that combines them (docs/inputs.md).
+Inputs (docs/inputs.md): :mod:`~safesadf.model.sdf` application graphs,
+:mod:`~safesadf.model.platform`, :mod:`~safesadf.model.wcet`,
+:mod:`~safesadf.model.safety`, :mod:`~safesadf.model.cost`,
+:mod:`~safesadf.model.constraints`, combined by
+:func:`~safesadf.model.problem.load_problem` into a
+:class:`~safesadf.model.problem.Problem`. A malformed input raises
+:class:`~safesadf.model.errors.InputError`.
+
+Analysis model: :mod:`~safesadf.model.fsmsadf`.
 """
+from .constraints import DesignConstraints, parse_constraints
+from .cost import CostModel, CostProfile, parse_cost_model
+from .errors import InputError
+from .platform import Platform, parse_platform
+from .problem import Problem, load_problem
+from .safety import SafetySpec, parse_safety
+from .sdf import SdfActor, SdfChannel, SdfGraph, parse_sdf
+from .wcet import WcetTable, parse_wcet
+
+__all__ = [
+    "CostModel", "CostProfile", "DesignConstraints", "InputError", "Platform", "Problem",
+    "SafetySpec", "SdfActor", "SdfChannel", "SdfGraph", "WcetTable", "load_problem",
+    "parse_constraints", "parse_cost_model", "parse_platform", "parse_safety", "parse_sdf",
+    "parse_wcet",
+]

@@ -1,0 +1,6 @@
+# Multi-rate JPEG encoder: repetition vector 1 1 6 6 1 1.
+applications: [../apps/d_jpegEnc1.sdf.xml]
+platform: ../platform/mixed.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml
+cost_model: ../cost_model.xml

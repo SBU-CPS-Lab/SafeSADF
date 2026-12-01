@@ -11,9 +11,9 @@ license = "BSD-3-Clause"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 # The analysis kernel (SDF3) is an external program: tools/build_sdf3.sh.
-# Further dependencies (PyYAML for the inputs, pymoo for the search) are added
-# with the code that uses them.
-dependencies = []
+# Further dependencies (pymoo for the search) are added with the code that
+# uses them.
+dependencies = ["pyyaml>=6"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: POSIX :: Linux",

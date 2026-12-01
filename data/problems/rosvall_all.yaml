@@ -1,0 +1,10 @@
+# All four applications of the Rosvall and Sander benchmark on its platform.
+applications:
+  - ../rosvall/a_sobel.hsdf.xml
+  - ../rosvall/b_susan.hsdf.xml
+  - ../rosvall/c_rasta.hsdf.xml
+  - ../rosvall/d_jpegEnc1.hsdf.xml
+platform: ../rosvall/platform.xml
+wcet: ../rosvall/WCETs.xml
+constraints: ../rosvall/desConst.xml
+cost_model: ../cost_model.xml
