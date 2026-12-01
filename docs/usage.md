@@ -50,6 +50,7 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_inputs.py   # the input readers
 .venv/bin/pytest tests/test_hsdf.py tests/test_oracle.py   # unfolding; exact analysis against SDF3
 .venv/bin/pytest tests/test_design.py tests/test_examples.py   # design file; two-core examples
+.venv/bin/pytest tests/test_catalogue.py tests/test_superpose.py   # pattern catalogue; superposition
 ```
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
@@ -182,6 +183,36 @@ Design.load("design.json") == d    # True
 
 A malformed design, built in memory or read from a file, raises `DesignError`
 with the element at fault.
+
+### Patterns
+
+A problem file may name a pattern catalogue (key `patterns`). Superposition
+adds every admissible pattern of every actor to the application graph, each
+added node and channel guarded by the pattern choices under which it exists
+([design.md](design.md#guarded-superposition)).
+
+```python
+from safesadf.model import load_problem
+from safesadf.patterns import superpose
+
+problem = load_problem("data/problems/rasta_patterns.yaml")
+s = superpose(problem).application("c_rasta")
+s.applicable["frontEnd"]      # ('two_of_two_high_sil', 'high_sil_isolated_checker',
+                              #  'mixed_sil_doer_checker', 'dual_two_of_two')
+len(s.graph.actors), len(s.slots), len(s.channel_guards), len(s.placements)   # (26, 19, 107, 28)
+s.node_of("frontEnd", "two_of_two_high_sil", "channel_b")                     # 'frontEnd_c0'
+choice = {a: ps[0] for a, ps in s.applicable.items()}   # first admissible pattern per actor
+g = s.active_graph(choice)                               # the SdfGraph of this choice
+len(g.actors), len(g.channels)                           # (10, 26)
+[(p.u, p.v, p.relation) for p in s.active_placements(choice)]
+# [('frontEnd', 'frontEnd_c0', 'DIFFERENT_FCR'), ('compJah', 'compJah_c0', 'DIFFERENT_FCR'),
+#  ('backEnd', 'backEnd_c0', 'DIFFERENT')]
+```
+
+`s.copy_placements()` gives the placement relations per firing copy, for
+multi-rate graphs. Patterns that an actor's SIL or the fault model exclude
+are not offered; patterns that cannot be placed on the platform are dropped
+with a note in `s.notes`. An actor left with no pattern is an `InputError`.
 
 ### Examples
 

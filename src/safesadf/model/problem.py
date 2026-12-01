@@ -11,6 +11,7 @@ problem file (docs/inputs.md#problem-file)::
     constraints: ../desConst.xml           # optional
     safety: ../safety_rasta.xml            # optional
     cost_model: ../cost_model.xml          # optional
+    patterns: ../patterns.yaml             # optional: the pattern catalogue
 
 Reading a problem checks what no single file can: the actors that the safety
 specification names exist, the cost profile it names exists, every actor has a
@@ -26,6 +27,7 @@ from types import MappingProxyType
 
 import yaml
 
+from .catalogue import Catalogue, load_catalogue
 from .constraints import DesignConstraints, parse_constraints
 from .cost import CostModel, CostProfile, parse_cost_model
 from .errors import InputError
@@ -35,7 +37,7 @@ from .sdf import SdfActor, SdfGraph, parse_sdf
 from .wcet import WcetTable, parse_wcet
 
 REQUIRED_KEYS = ("applications", "platform", "wcet")
-OPTIONAL_KEYS = ("name", "constraints", "safety", "cost_model")
+OPTIONAL_KEYS = ("name", "constraints", "safety", "cost_model", "patterns")
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,7 @@ class Problem:
     constraints: DesignConstraints = DesignConstraints({})
     safety: SafetySpec = SafetySpec()
     cost_model: CostModel | None = None
+    catalogue: Catalogue | None = None
     sources: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -176,7 +179,7 @@ def load_problem(path: str | Path) -> Problem:
         if not isinstance(apps_value, list) or not apps_value:
             raise InputError("'applications' must be a list of file names", path=str(path))
         app_files = [file("applications", v) for v in apps_value]
-        for key in ("platform", "wcet", "constraints", "safety", "cost_model"):
+        for key in ("platform", "wcet", "constraints", "safety", "cost_model", "patterns"):
             if key in spec:
                 sources[key] = file(key, spec[key])
         name = spec.get("name", path.stem)
@@ -191,6 +194,7 @@ def load_problem(path: str | Path) -> Problem:
             else DesignConstraints({}),
             safety=parse_safety(sources["safety"]) if "safety" in sources else SafetySpec(),
             cost_model=parse_cost_model(sources["cost_model"]) if "cost_model" in sources else None,
+            catalogue=load_catalogue(sources["patterns"]) if "patterns" in sources else None,
             sources=sources)
     except InputError as e:
         # an error from the cross-checks names no file of its own: it is the problem's

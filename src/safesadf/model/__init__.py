@@ -3,13 +3,15 @@
 Inputs (docs/inputs.md): :mod:`~safesadf.model.sdf` application graphs,
 :mod:`~safesadf.model.platform`, :mod:`~safesadf.model.wcet`,
 :mod:`~safesadf.model.safety`, :mod:`~safesadf.model.cost`,
-:mod:`~safesadf.model.constraints`, combined by
+:mod:`~safesadf.model.constraints`, :mod:`~safesadf.model.catalogue` (the
+pattern catalogue), combined by
 :func:`~safesadf.model.problem.load_problem` into a
 :class:`~safesadf.model.problem.Problem`. A malformed input raises
 :class:`~safesadf.model.errors.InputError`.
 
 Analysis model: :mod:`~safesadf.model.fsmsadf`.
 """
+from .catalogue import Catalogue, Pattern, load_catalogue
 from .constraints import DesignConstraints, parse_constraints
 from .cost import CostModel, CostProfile, parse_cost_model
 from .errors import InputError
@@ -20,8 +22,8 @@ from .sdf import SdfActor, SdfChannel, SdfGraph, parse_sdf
 from .wcet import WcetTable, parse_wcet
 
 __all__ = [
-    "CostModel", "CostProfile", "DesignConstraints", "InputError", "Platform", "Problem",
-    "SafetySpec", "SdfActor", "SdfChannel", "SdfGraph", "WcetTable", "load_problem",
+    "Catalogue", "CostModel", "CostProfile", "DesignConstraints", "InputError", "Platform", "Problem",
+    "SafetySpec", "SdfActor", "SdfChannel", "SdfGraph", "WcetTable", "Pattern", "load_catalogue", "load_problem",
     "parse_constraints", "parse_cost_model", "parse_platform", "parse_safety", "parse_sdf",
     "parse_wcet",
 ]

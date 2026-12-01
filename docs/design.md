@@ -26,6 +26,11 @@ Contents
   - [Platform and fault containment](#platform-and-fault-containment)
   - [WCET table and forbidden bindings](#wcet-table-and-forbidden-bindings)
   - [Cost profiles](#cost-profiles)
+- [Patterns](#patterns)
+  - [Pattern catalogue](#pattern-catalogue)
+  - [Guarded superposition](#guarded-superposition)
+  - [Admissible patterns](#admissible-patterns)
+  - [Names of pattern components](#names-of-pattern-components)
 - [Design](#design)
   - [What a design records](#what-a-design-records)
   - [What is derived, not stored](#what-is-derived-not-stored)
@@ -402,6 +407,171 @@ profile marked as default applies.
 
 ---
 
+## Patterns
+
+### Pattern catalogue
+
+*Implemented* (`model/catalogue.py`). The catalogue is SafeDSE's, as data:
+claims about patterns and standards can then be argued and edited without
+touching code. A record has structure (components, edges, input fan-out,
+output source; after Koopman), placement relations, each with the fault class
+that motivates it, and attributes (SIL range, covered faults, failure mode,
+costs, tactics and general scenarios; after Armoush and Preschern et al.).
+Placement is part of the record because `low_sil_doer_checker` and
+`same_cpu_doer_checker` have the same structure and differ only there. The
+format is in [inputs.md](inputs.md#pattern-catalogue).
+
+A record is checked when it is constructed, so a pattern built in memory
+obeys the same rules as one read from a file, and a malformed record fails
+with a message instead of as a plausible design. SafeDSE's checks are kept:
+
+- edges, fan-out and placement name declared roles; relations are known;
+- every cycle of the pattern's edges carries an initial token, else the graph
+  deadlocks;
+- a record that fails silent does not co-locate its channels (Koopman's
+  "Attempted High SIL Doer/Checker" anti-pattern), and a record that claims
+  SIL 3 or higher adds a redundant component;
+- general scenarios have unique ids and text and invoke only declared
+  tactics, and a record with components states at least one (a scenario is a
+  claim for a safety argument, so silence must not pass for "nothing to
+  argue");
+- an explicit voter is a component named in `output_from`, receives at least
+  two results and none over an edge with initial tokens (it would compare
+  results of different iterations); a folded voter's output comes from the
+  owner;
+- the record is SDF-compatible (every component fires once per iteration and
+  always produces: failures live in the value domain, never in the presence
+  of tokens).
+
+Added, each because its absence lets a wrong input through silently:
+
+- **Strict keys.** SafeDSE dropped unknown keys, so a misspelt `placement`
+  removed a pattern's placement relations without a word. Unknown keys are
+  errors; every key that SafeDSE's three files use is known, so they load
+  unchanged.
+- **Types and ranges**: SILs 0 to 4, known fault classes, failure modes and
+  voter kinds, non-negative tokens and costs, unique roles and ids, at least
+  one SIL and one fault class (a record without them never applies).
+- **Connected components.** Every component is connected to the owner through
+  the pattern's edges. An unconnected one would make the superposed graph
+  disconnected, and its repetition vector arbitrary.
+- **No owner in `input_fanout`**: the owner receives its inputs already; a copy
+  would be a parallel channel.
+
+Failure mode `masking` is accepted although SafeDSE's documentation lists
+`none`, `active`, `silent` and `operational` only: its explicit-voter record
+`nvp_three_version` uses it, and the explicit-voter catalogues must load.
+The keys of `dev_cost_multiplier` are not checked against the roles: in that
+record they are `version` and `voter`, and `version` names no role. Pricing
+these multipliers is part of the cost terms, which must decide how such a key
+applies.
+
+### Guarded superposition
+
+*Implemented* (`patterns/superpose.py`). Topology is a parameter, selection is
+a variable. For every actor, each component of each admissible pattern is
+instantiated once, in a component slot, and every added node and channel has
+a guard: the pattern choices under which it exists. The search then needs one
+pattern gene per actor and a genome of fixed length, and the decoder activates
+slots instead of rewriting the graph.
+
+- **At SDF level.** A pattern is a decision about a function, not about one
+  firing, so it is applied to the SDF actor. Pattern edges carry one token per
+  firing at each end and fan-out copies keep the rates of the channel they
+  copy, so a component fires as often as its owner and the superposed graph
+  needs no new balance equations. Unfolding then wires copies of pattern
+  channels by the same rule as every other channel.
+- **Slots.** An actor's patterns share slots, but only between components of
+  the same WCET type, first fit in catalogue order (SafeDSE's `slot_layout`).
+  An actor gets, per WCET type, as many slots as its most demanding pattern
+  needs. A checker is then never priced as a replica, and a voter never shares
+  a slot with the replicas it votes on. A slot's actor type is its resolved
+  WCET key (`checker_<owner>` with the owner's key).
+- **Guards** are conjunctions of terms (actor, set of patterns). A slot or a
+  pattern channel has one term, its owner's patterns that use it; an
+  application channel has none, unless an explicit voter reroutes it.
+- **Explicit voters.** With a folded voter the owner produces the pattern's
+  output and the channels leaving it stand. With an explicit voter the voter
+  produces it: each channel leaving the owner is copied to leave the voter,
+  guarded by the owner's explicit-voter patterns, and the original keeps only
+  the owner's folded-voter patterns. Leaving the original unguarded would let
+  the output bypass the voter. A fan-out copy that feeds a downstream actor's
+  pattern from such an owner then depends on both actors' choices: its guard
+  has two terms (SafeDSE's second guard). Rerouted channels are created per
+  voter node, not per voter role name as in SafeDSE, so two explicit-voter
+  patterns whose voters lie in different slots cannot share a channel.
+- **Placement relations** are recorded at SDF level, between the nodes that
+  play the related roles, guarded by the pattern. They apply pairwise across
+  firing copies: copy k of a component with copy k of its partner
+  (`copy_placements`). The set-wise reading (no copy of the checker with any
+  copy of the doer) is stronger and forbids safe interleavings. A placement
+  relation whose `for` names a fault class outside the fault model is not
+  recorded.
+- **Multi-rate owners.** By the unfolding rule an edge with one initial token
+  between owner and component connects copy k to copy k + 1 (mod the
+  repetition count): the verdict of a checker's copy k reaches the owner's
+  next firing, not the next iteration. Pairwise placement concerns copies k
+  and k of the related nodes regardless.
+
+The test compares the result with the MiniZinc instances that SafeDSE's front
+end built from the same inputs: for nine instances (RASTA under three fault
+models on four platforms, including the explicit-voter catalogue) the counts
+of nodes, slots, guarded channels and placement relations are equal, and with
+`SAFEDSE` set every admissible set, slot guard, guarded channel and placement
+relation is equal. For random pattern choices, the active graph equals the
+chosen patterns applied directly to the application graph, and is
+consistent, connected and free of cycles without tokens.
+
+### Admissible patterns
+
+*Implemented.* A pattern may protect an actor when it achieves the actor's
+required SIL, covers every fault class of the fault model, and can be placed
+on the platform. Placeability is decided exactly, per actor and pattern: a
+search for a placement of all roles on the platform's core slots such that
+every role's core type can be certified to the actor's SIL and has a WCET
+entry for the role's key, and the placement relations that apply hold
+pairwise. Every role carries the actor's SIL, as in SafeDSE (`sil_offset` is
+recorded, not used); this is conservative for the owner of a doer/checker.
+Cores may be shared with other actors, so each actor is decided on its own.
+The search is exhaustive up to symmetry (slots of one type in one used card
+are interchangeable, and so are unused cards of one template); a test
+compares it with a search without symmetry reduction on 450 cases.
+
+SafeDSE checked `DIVERSE` groups by counting the core types certifiable to
+the SIL and dropped unplaceable patterns, but stopped the whole build when a
+`DIFFERENT` or `DIFFERENT_FCR` relation found fewer than two cores or cards;
+its documentation states the dropping rule for all relations. SafeSADF applies
+that rule to every reason a pattern cannot be placed: patterns are
+alternatives, so one that does not fit is dropped with a note, and only an
+actor left with no admissible pattern is an error, which names the excluded
+patterns and the SILs reachable under the fault model. The exact check also
+catches what pairwise counting misses: a relation over three members, which
+needs three cores or cards, types capped below the SIL, and a component whose WCET key
+has no entry on any core type that the SIL allows. Without it, such a pattern
+would reach the decoder as a gene whose candidate cores are always empty. On
+the SafeDSE instances above it drops nothing that SafeDSE kept.
+
+### Names of pattern components
+
+Node and channel names become names in the FSM-SADF model, which are
+identifiers, and generated names use `__` as a separator
+([SDF to HSDF unfolding](#sdf-to-hsdf-unfolding)). SafeDSE's names (`a~k`,
+`PAT:a:p:e0`) are neither. SafeSADF names:
+
+| Element | Name |
+|---|---|
+| component slot k of actor `a` | `a_c<k>` |
+| edge i of pattern `p` of actor `a` | `a_p_e<i>` |
+| copy of input channel `ch` to role `r` of pattern `p` of actor `a` | `a_p_in_ch_r` |
+| channel `ch` rerouted to leave voter node `v` | `v_out_ch` |
+
+Pattern ids and roles are identifiers without `__` that neither start nor end
+with `_`. A generated name that equals a name of the application, or contains
+`__`, is an error that names the element to rename, rather than a silent
+renaming that would make names depend on the order of elements.
+
+---
+
 ## Design
 
 ### What a design records
@@ -455,7 +625,7 @@ An actor or a node is named `<application>.<node>`, because applications are
 separate graphs whose actors may share names (the same convention as in the
 safety specification). A node is an actor's firing copy (`actor`, or
 `actor__k` for an actor that fires several times per iteration) or a
-component that a pattern adds. Node names contain no `.`, so a name splits
+component that a pattern adds ([names](#names-of-pattern-components)). Node names contain no `.`, so a name splits
 at its last `.`. A core slot is an index into the platform's expanded slot
 list (`Problem.platform.slots`), as in SafeDSE's solutions. Scenario names
 are identifiers, because they become scenario names of the FSM-SADF model.
@@ -492,8 +662,8 @@ to text to design, and canonical text to design to text.
 - **Fixed-length genome** (see [architecture.md](architecture.md#genome)).
   Patterns do not change the topology at run time: every candidate component
   is instantiated once in a superposed graph and activated by the pattern
-  gene, as in SafeDSE's guarded superposition. A fixed-length genome then
-  suffices.
+  gene ([Guarded superposition](#guarded-superposition)). A fixed-length
+  genome then suffices.
 - **Decoder for structural constraints.** Placement relations, SIL limits,
   core compatibility and valid static orders hold by construction: a binding
   gene indexes the cores that are still admissible, and list scheduling by
@@ -532,9 +702,9 @@ record to a check log.
 
 SafeDSE's input formats (SDF3 application graphs, both platform dialects, WCET
 table, design constraints, safety specification, cost model) and its pattern
-catalogue are reused; the catalogue is extended with modes
+catalogue are reused; the catalogue will be extended with modes
 ([inputs.md](inputs.md)). Its well-formedness checks, guarded superposition
-and SDF-to-HSDF unfolding are carried over (the unfolding without
+([Patterns](#patterns)) and SDF-to-HSDF unfolding are carried over (the unfolding without
 auto-concurrency self-loops, see [SDF to HSDF unfolding](#sdf-to-hsdf-unfolding)).
 Its verifier and its exact period computation are not reused: the checker of
 SafeSADF and its max-plus analysis are written independently, for the same
@@ -552,3 +722,5 @@ reason as above.
   persistent tokens than its throughput needs.
 - Scenario switches happen at iteration boundaries (delayed detection).
 - The detector and mode manager are trusted.
+- Every role of a pattern carries the actor's required SIL; `sil_offset`
+  (a doer developed below its checker's SIL) is not used yet.

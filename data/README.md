@@ -11,8 +11,12 @@ relative paths, with their comments unchanged. Two consequences:
 
 - Comments that point to `docs/inputs.md` or `docs/design.md` refer to the
   SafeDSE documentation, not to this repository.
-- Files that SafeSADF does not read are not copied: latency constraints, the
-  pattern catalogue and the tactic table.
+- Files that SafeSADF does not read are not copied: latency constraints and
+  the tactic table.
+- The pattern catalogues `patterns.yaml`, `patterns_explicit_voter.yaml` and
+  `patterns_explicit_voter_demo.yaml` are copied unchanged. Their claims (SIL
+  ranges, covered faults, costs) cite Koopman, Armoush and Preschern et al. in
+  the records' `source` fields and comments, as in SafeDSE.
 
 The benchmark inputs in `rosvall/` and `apps/` (`c_rasta` and `d_jpegEnc1`) are
 derived from DeSyDe (Rosvall and Sander, ACM TODAES 2017); the license notice

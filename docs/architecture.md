@@ -23,7 +23,7 @@ in [inputs.md](inputs.md), the commands in [usage.md](usage.md).
 ```
 
 1. **model** reads the inputs into one immutable `Problem`.
-2. **patterns** superposes every applicable pattern on the application graph
+2. **patterns** superposes every admissible pattern on the application graph
    (each actor gets component slots guarded by its pattern choice) and turns
    the chosen patterns' modes into the system's health scenarios and the
    scenario state machine.
@@ -49,8 +49,9 @@ here but not written.
 | `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification, cost model, design constraints | done |
 | `model/problem.py` | `Problem` and `load_problem`: the problem file, and the checks across inputs | done |
 | `model/errors.py` | `InputError`: file, element and reason of a malformed input | done |
-| `model/` (catalogue, FSM-SADF application input) | pattern catalogue with modes; applications with scenarios of their own | planned |
-| `patterns/superpose.py` | guarded superposition at SDF level: component slots, guards, placement relations | planned |
+| `model/catalogue.py` | pattern catalogue: SafeDSE's records, strict reading, well-formedness checks on construction | done (static part; modes planned) |
+| `model/` (FSM-SADF application input) | applications with scenarios of their own | planned |
+| `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy | done |
 | `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
 | `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario) and its canonical, versioned JSON form; structural validation | done |
 | `decode/` | genome layout and decoder | planned |
@@ -124,19 +125,42 @@ Design.to_json() -> str, Design.from_json(text), .save(path), Design.load(path)
 split_node("app.node") -> ("app", "node")
 
 # model/ (all immutable; a malformed input raises InputError)
-load_problem(path) -> Problem(name, applications, platform, wcet, constraints, safety, cost_model)
+load_problem(path) -> Problem(name, applications, platform, wcet, constraints, safety, cost_model,
+                              catalogue)
 Problem.required_sil(app, actor), .period_bound(app), .cost_profile,
         .wcet_key(app, actor), .wcet_of(app, actor, core_type, mode) -> int | None
 SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}
 Platform(name, templates, fcrs, slots, core_types, bus)       # slots: one per candidate core
 WcetTable.get(task_type, core_type, mode) -> int | None       # None: the binding is forbidden
 SafetySpec, CostModel, CostProfile, DesignConstraints          # see docs/inputs.md
+
+# model/catalogue.py
+load_catalogue(path) -> Catalogue(patterns, path); Catalogue.ids, .pattern(id)
+Pattern(id, components, edges, input_fanout, output_from, placement, achieves_sil,
+        covers_faults, failure_mode, voter, ...)              # construction runs check_pattern
+Pattern.roles, .component(role), .placements(faults), .admits(sil, faults)
+Component(role, wcet_type, sil_offset).wcet_key(owner_key)
+PatternEdge(src, dst, tokens), Placement(relation, members, fault), GeneralScenario(...)
+check_pattern(p) -> list[str], faults_of(fault_model) -> frozenset[str]
+
+# patterns/superpose.py
+superpose(problem, catalogue=None) -> Superposition(catalogue, faults, applications)
+Superposition.application(name) -> AppSuperposition
+AppSuperposition(base, graph, applicable, slots, channel_guards, placements, role_nodes, notes)
+    .owner(node), .node_of(actor, pattern, role), .guard(channel) -> Guard
+    .node_active(node, choice), .active_graph(choice) -> SdfGraph       # choice: {actor: pattern id}
+    .active_placements(choice), .copy_placements() -> (CopyPlacement(u, v, copy, relation, owner, patterns), ...)
+ComponentSlot(name, owner, index, wcet_type, wcet_key, roles: {pattern: role}).patterns
+Guard(terms: ((actor, frozenset[pattern]), ...)).holds(choice), .conjoin(actor, patterns)
+PlacementPair(u, v, relation, owner, patterns)
+admissible(problem, catalogue, app, actor) -> (pattern ids, notes)    # raises InputError if none
+placement_obstacle(problem, app, actor, pattern, faults) -> str | None
+slot_layout(patterns) -> (wcet types of slots, slot of each component per pattern)
 ```
 
 Planned:
 
 ```python
-patterns.superpose(problem) -> Superposition
 patterns.health_scenarios(problem, design) -> scenarios and state machine
 decode.decode(problem, genome) -> tuple[Design, list[Violation]]   # never fails on a genome within bounds
 AnalysisBackend.latency(...)                                       # takeover latency

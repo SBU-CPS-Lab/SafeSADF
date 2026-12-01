@@ -1,0 +1,8 @@
+# RASTA on the card-based platform with SafeDSE's pattern catalogue (SafeDSE's instance p_rasta).
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml
+safety: ../safety_rasta.xml
+cost_model: ../cost_model.xml
+patterns: ../patterns.yaml

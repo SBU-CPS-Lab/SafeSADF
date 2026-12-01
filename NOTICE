@@ -8,7 +8,10 @@ SafeSADF reads the input formats of SafeDSE (https://github.com/SBU-CPS-Lab/Safe
 BSD-3-Clause, Copyright (c) 2022-2026, Fatemeh Bahrami and Seyed-Hosein
 Attarzadeh-Niaki, Shahid Beheshti University). The parsers in src/safesadf/model
 are derived from its input parsers, the SDF to HSDF unfolding in
-src/safesadf/evaluate/hsdf.py is derived from its unfolder, and the files in
+src/safesadf/evaluate/hsdf.py is derived from its unfolder, the pattern catalogue
+in src/safesadf/model/catalogue.py and the superposition in
+src/safesadf/patterns/superpose.py are derived from its pattern library, and
+the files in
 data/ (except data/problems/) are copies of its example inputs.
 
 The benchmark inputs in data/rosvall/ and data/apps/ (application graphs,

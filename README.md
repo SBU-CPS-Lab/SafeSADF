@@ -30,8 +30,9 @@ period), an exact max-plus analysis in rational arithmetic that SDF3's
 results are checked against, the readers of SafeDSE's input formats with
 the problem file that combines them (`safesadf.model.load_problem`, example
 inputs in `data/`), the design data model with its JSON file
-(`safesadf.design`), and two patterns modelled by hand on two cores
-(`examples/`). The pattern templates with modes, decoder, search and the
+(`safesadf.design`), two patterns modelled by hand on two cores
+(`examples/`), and SafeDSE's pattern catalogue with its guarded
+superposition (`safesadf.patterns.superpose`). The modes of pattern templates, decoder, search and the
 rest of the checker are designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 

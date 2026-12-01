@@ -1,0 +1,9 @@
+# RASTA on the four-type platform under both fault classes, with the explicit-voter
+# catalogue (SafeDSE's instance v_nvp).
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed_4type.xml
+wcet: ../WCETs_4type.xml
+constraints: ../desConst.xml
+safety: ../safety_fm_both.xml
+cost_model: ../cost_model.xml
+patterns: ../patterns_explicit_voter_demo.yaml

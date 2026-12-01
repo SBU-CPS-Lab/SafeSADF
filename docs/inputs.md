@@ -6,12 +6,13 @@ pattern modes. Every input file in SafeDSE's `data/` directory that SafeSADF
 reads loads (a test checks this when `SAFEDSE` points to a SafeDSE checkout)
 and describes the static case: one mode in which every pattern component fires.
 
-*Status: the parsers of the SafeDSE formats and the problem file are
-implemented (`safesadf.model`), and so is the design file
-([below](#design-file), `safesadf.design`). The extensions for pattern modes (the
-`detector`, `variants` and `reactions` keys, mode-specific WCET keys, failure
-rates, process safety times, `type="fsmsadf"` applications) and the pattern
-catalogue are the designed format below; element and field names may still
+*Status: the parsers of the SafeDSE formats, the pattern catalogue
+([below](#pattern-catalogue)) and the problem file are implemented
+(`safesadf.model`), and so is the design file ([below](#design-file),
+`safesadf.design`). The extensions for pattern modes (the `detector`,
+`variants` and `reactions` keys, mode-specific WCET keys, failure rates,
+process safety times, `type="fsmsadf"` applications) are the designed format
+below; element and field names may still
 change when they are implemented, and this document will then be updated.*
 
 ## Problem file
@@ -29,6 +30,7 @@ wcet: ../WCETs_mixed.xml
 constraints: ../desConst.xml         # optional: no period bounds
 safety: ../safety_rasta.xml          # optional: every actor SIL 0, fault model random_hw
 cost_model: ../cost_model.xml        # optional: the cost terms need it
+patterns: ../patterns.yaml           # optional: the pattern catalogue; superposition needs it
 ```
 
 `applications`, `platform` and `wcet` are required; any other key is an error.
@@ -48,6 +50,9 @@ What reading checks, beyond each file's own format
   platform; the error names the `<mapping>` element to add;
 - a constraints file names at least one application of the problem (names of
   other applications are ignored, so one file can serve several problems).
+
+Whether every actor has an admissible pattern is checked by superposition,
+not when the problem is read ([design.md](design.md#admissible-patterns)).
 
 The parsers are stricter than SafeDSE's where SafeDSE assumed a value
 silently: a channel's port must exist and have the right direction; port rates
@@ -76,7 +81,7 @@ give equal files. Values in this example are illustrative.
   "problem": "rasta_mixed",
   "patterns": {
     "c_rasta.frontEnd": {"pattern": "two_of_two_high_sil", "variant": "default"},
-    "c_rasta.backEnd":  {"pattern": "none", "variant": "default"}
+    "c_rasta.backEnd":  {"pattern": "low_sil_doer_checker", "variant": "default"}
   },
   "cores": [
     {"slot": 0, "mode": "standard", "sil": 3, "partitioned": false},
@@ -85,15 +90,15 @@ give equal files. Values in this example are illustrative.
   "scenarios": {
     "nominal": [
       {"slot": 0, "order": ["c_rasta.frontEnd", "c_rasta.backEnd"]},
-      {"slot": 4, "order": ["c_rasta.frontEnd_b"]}
+      {"slot": 4, "order": ["c_rasta.frontEnd_c0", "c_rasta.backEnd_c0"]}
     ]
   }
 }
 ```
 
 (`Design.to_json` writes one value per line; the layout above is compressed
-for reading. The name `frontEnd_b` stands for a pattern component, whose
-naming is not fixed yet.)
+for reading. `frontEnd_c0` and `backEnd_c0` are component slots that the
+patterns add, named by [superposition](design.md#names-of-pattern-components).)
 
 | Key | Content |
 |---|---|
@@ -111,6 +116,39 @@ bound twice in one scenario; an empty order; a slot in an order without a
 `cores` entry, or a `cores` entry that no scenario uses; a node name without
 an application part, or of an application that has no actor in `patterns`.
 
+## Pattern catalogue
+
+SafeDSE's catalogue format (its `docs/inputs.md`, "Pattern catalogue"); the
+three catalogues in `data/` are SafeDSE's files, unchanged. A catalogue is a
+YAML mapping with the single key `patterns`, a list of records in the order in
+which superposition lays out component slots. `load_catalogue(path)` reads it;
+`Problem.catalogue` holds the one the problem file names.
+
+| Key | Content | Default |
+|---|---|---|
+| `id` | the pattern's name: an identifier without `__` that neither starts nor ends with `_`; unique in the catalogue | required |
+| `components` | the added roles: `role` (identifier, not `owner`, unique), `wcet_type` (WCET-table key, `<owner>` replaced by the owner's key), `sil_offset` (0 to 4; recorded, not used) | none |
+| `edges` | channels between roles: `from`, `to` (`owner` or a component), `tokens` (initial tokens, at least 0); one token per firing at each end | none |
+| `input_fanout` | components that also receive the owner's inputs (not `owner`) | none |
+| `output_from` | `owner`, or the explicit voter component | `owner` |
+| `placement` | relations `SAME`, `DIFFERENT`, `DIFFERENT_FCR`, `DIVERSE` over at least two distinct roles (`members`), required pairwise; `for`: the fault class that motivates the relation, which then applies only under a fault model that includes it | none |
+| `achieves_sil` | the SILs (0 to 4) the pattern may protect; at least one | required in effect |
+| `covers_faults` | fault classes `random_hw`, `systematic_sw` it defends against; at least one | required in effect |
+| `failure_mode` | `none`, `active`, `silent`, `operational`, `masking` | `none` |
+| `voter` | `folded` or `explicit` | `folded` |
+| `dev_cost_multiplier`, `dev_cost_multiplier_diverse` | per role, a non-negative number; read, not yet priced | none |
+| `recurring_cost_units` | non-negative integer | 0 |
+| `scenarios` | general scenarios for a safety argument: `id`, `text`, `covers` (a fault class), `tactics` | none |
+| `tactics`, `source`, `description` | lists of names, and text | none |
+| `sdf_compatible` | must be `true` | `true` |
+
+Every other key is an error. The well-formedness checks are listed in
+[design.md](design.md#pattern-catalogue). A malformed catalogue raises
+`InputError` naming the file and, for each malformed record, its id and every
+violation, for example
+`catalogue.yaml: pattern 'x': cycle owner -> checker carries no initial token
+and will deadlock; add tokens to one of its edges`.
+
 ## Reused and added
 
 | Input | Reused from SafeDSE unchanged | Added for modes |
@@ -121,7 +159,7 @@ an application part, or of an application that has no actor in `patterns`.
 | Design constraints | `period` per application | an optional period bound per kind of health mode |
 | Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | per actor: the process safety time and the reaction to its loss (`fail_safe` or `drop`); the fault unit (FCR by default), coverage and common-cause factor |
 | Cost model | `cost_model.xml` with its sourced profiles | none |
-| Pattern catalogue | every field of a record; SafeDSE's `patterns.yaml` loads unchanged | `detector`, `variants`, `reactions` (below) |
+| Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` (below) |
 | Not reused | latency constraints, tactic table, MiniZinc instances, safety-argument generation | |
 
 ## Pattern template with modes
