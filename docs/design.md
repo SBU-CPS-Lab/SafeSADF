@@ -737,8 +737,13 @@ key, or a component's resolved key) on the core type and mode of its slot.
   core whose nodes need more memory than its type has. Constrained dominance
   then ranks infeasible designs by that amount ([Search](#search)).
 - **Tolerance.** SDF3's periods carry six significant digits, so a period
-  within `rel_tol` above its bound counts as meeting it. The checker's exact
-  analysis is meant to decide the borderline cases.
+  within `rel_tol` above its bound counts as meeting it. The checker decides
+  the borderline cases on the exact period
+  ([Independent checker](#independent-checker)).
+- **Evaluation file.** `Evaluation.save` writes the figures (period per
+  application, cost terms, memory per slot, execution time per node) as the
+  evaluation file ([inputs.md](inputs.md#evaluation-file)), which the checker
+  compares with its own.
 - **Memory** is the sum of the state sizes of the nodes bound to a core,
   against the memory of its core type, as in SafeDSE. A component slot has
   its owner's state size (superposition copies it). A core type whose modes declare different memory
@@ -838,16 +843,128 @@ implemented SIL, so that its solver cannot raise it for nothing.)
 
 ## Independent checker
 
-*Planned; its exact timing analysis is implemented
-([Exact reference analysis](#exact-reference-analysis)).* Every reported
-design is re-validated by a checker that shares no
-code with the decoder and the evaluator: it has its own parsers and its own
-exact max-plus analysis in rational arithmetic, and it recomputes every
-derived quantity (bindings against placement relations and SIL limits, static
-orders, activation of pattern components, periods per mode, costs) instead of
-reading it from the design. A failure of the decoder or the evaluator then
-shows up as a disagreement instead of a plausible number. Each check appends a
-record to a check log.
+*Implemented for static designs* (`check/`). Every reported design is
+re-validated by a checker that shares no code with the decoder and the
+evaluator. A failure of either then shows up as a disagreement instead of a
+plausible number. The checker reads three things only:
+
+* the problem file and the files it names;
+* the design file;
+* optionally, the evaluation file, in which the tool reports the design's
+  figures ([inputs.md](inputs.md#evaluation-file)).
+
+It recomputes every derived quantity, and each check appends a record to a
+check log ([inputs.md](inputs.md#check-log)). The design passes when every
+record is ok. `tests/test_check.py` checks the rule that keeps it apart: an
+AST scan finds no import from another subpackage, and importing the checker
+loads none.
+
+- **Own readers.** `check/inputs.py` and `check/files.py` read the XML, YAML
+  and JSON formats themselves. They keep only what the checks use, but read
+  it strictly: a missing attribute, a number that is not whole or a
+  duplicated entry is an error. They do not repeat the catalogue's
+  well-formedness checks: the checker checks designs, not inputs. A test
+  compares what they read with `safesadf.model` for every problem in `data/`.
+- **Own derivation, by other routes.** Where an independent formulation
+  exists, the checker uses it, so that agreement is evidence:
+  - The chosen patterns are applied directly to the application graph, not
+    by filtering a superposition.
+  - The unfolding traces each consumed token back to its producer: stream
+    position `s` of copy `j`, iteration offset `⌊(s − d)/T⌋`. The evaluator
+    traces each produced token forward.
+  - Placeability is a plain backtracking search over all slots, without
+    symmetry reduction. It takes milliseconds on the platforms in `data/`.
+  - Applications are grouped by the weakly connected components of the
+    binding-aware graph, not by shared slots.
+  - Periods come from the exact max-plus analysis in fractions.
+
+  The slot layout and the names of component slots follow the rules of
+  [Guarded superposition](#guarded-superposition) and
+  [Names of pattern components](#names-of-pattern-components). Tests compare
+  each step with the main code on the data problems and on random graphs and
+  designs.
+- **Records** (kinds, one per subject):
+
+  | Kind | Subject | What is checked |
+  |---|---|---|
+  | `input` | each file | it was read |
+  | `design` | the design | names its problem; one health scenario; nodes bound at most once; no empty order; core entries exactly for the slots used |
+  | `pattern` | each actor | it has a pattern; the pattern exists; it is admissible (SIL, fault classes, placeability); the variant is `default` |
+  | `core` | each used slot | the slot exists; the mode is one of its type's |
+  | `activation` | the scenario | every bound node fires under the chosen patterns |
+  | `order` | the scenario | every firing node is bound; static orders and dependencies leave no cycle without tokens |
+  | `wcet` | each node | the table has an entry for the node on its core type and mode, otherwise the binding is forbidden; if reported, the time equals it |
+  | `placement` | each relation and firing copy | the relation holds on the bound slots |
+  | `sil` | each node | its SIL does not exceed the core's provisioned SIL; implemented SIL by rule 2; promotion allowed |
+  | `isolation` | each used slot | provisioned SIL within the type's ceiling; partitioning only where offered |
+  | `memory` | each used slot | the nodes' state fits; equals the reported figure |
+  | `period` | each group of applications | the exact period; every bound holds; the reported period agrees |
+  | `load_bound` | each group | the period is at least the busiest core's load |
+  | `cost` | the design | the cost terms; equal to the reported ones |
+
+- **The log records what was checked, not what is true.** This follows
+  SafeDSE's verifier. A figure whose prerequisites failed is not computed,
+  and gets a failing record that says why (`computed: false`); it is not
+  left out:
+  - the period needs design, a valid pattern choice, cores, activation,
+    orders and WCET entries;
+  - the cost needs design, patterns, cores, activation, every firing node
+    bound, SIL, isolation and a cost model;
+  - memory needs design, cores and activation.
+
+  A claim without a record is then visibly undischarged.
+- **Constraint violations fail the check.** Results enter a table only if
+  they pass the checker, so a design that breaks a period bound or a core's
+  memory fails. The bound is decided on the exact period, with no
+  tolerance. A design that the evaluator accepts because SDF3's six digits
+  leave it within `rel_tol` of the bound fails here if it exceeds the bound
+  exactly.
+- **Comparison with the evaluation file.**
+  - Execution times, memory and every cost term must be equal.
+  - A reported period must agree with the exact one within a relative
+    1e-5, the precision of SDF3's six printed digits.
+  - The file must report exactly the applications, slots and nodes of the
+    design.
+
+  The file is optional. Without it, the checker validates the design and
+  reports its own exact figures. Violations are not in the file: they
+  follow from the figures and the bounds, and the checker decides them
+  itself.
+- **Explicit voters and self-loops.** The checker follows the documented
+  rule. Every channel that leaves an owner whose pattern has an explicit
+  voter leaves the voter instead, fan-out copies included; only the
+  pattern's own edges still leave the owner. For a self-loop on such an
+  owner, this gives every version the voted state. The superposition
+  deviates in one case: it keeps the fan-out copies of the owner's own
+  self-loop leaving the owner. No graph in `data/` has a self-loop, so the
+  two agree on every test. The deviation is open; a test states the
+  checker's rule.
+- **Limits.** Designs with several health scenarios are rejected (record
+  `design`) until the checker composes pattern modes. Takeover latency and
+  the risk figure are not checked yet.
+
+`tests/test_check.py` covers the following:
+
+- **SafeDSE's three verified optima pass**, with exact periods 1130, 1079
+  and 1185 and SafeDSE's cost terms. They pass with or without the
+  evaluation files that the evaluator writes for them, with exact analysis
+  or with SDF3.
+- **Each class of mutation is rejected by its matching record:**
+  - a placement relation broken (`placement`);
+  - a core provisioned below a node's SIL (`sil`);
+  - a node missing from the orders (`order`);
+  - an inactive component bound (`activation`);
+  - a wrong execution time (`wcet`) or cost (`cost`) in the evaluation file.
+
+  No other record rejects them, apart from the figures that could not be
+  computed because of them.
+- **Every design that the evaluator refuses as a mismatch** fails the
+  checker's matching record.
+- **Random designs that fit their problem.** On 90 such designs over six
+  problems, one of them with four applications, the checker's exact periods
+  equal the max-plus analysis of the evaluator's models. Its costs, memory
+  and groups equal the evaluator's, and it fails exactly the constraints the
+  evaluator reports as violated.
 
 ---
 
@@ -883,3 +1000,6 @@ reason as above.
   would change the economics when several cores are partitioned.
 - Applications that share a core have one common period
   ([Periods of several applications](#periods-of-several-applications)).
+- The checker handles static designs only. For a self-loop on an owner with
+  an explicit voter, the superposition and the documented rule differ
+  ([Independent checker](#independent-checker)).

@@ -14,11 +14,17 @@ Applications that share a core are analysed together: the static order of
 the shared core ties their iterations, so they have one common period.
 Applications on disjoint cores are analysed separately and have periods of
 their own (docs/design.md#periods-of-several-applications).
+
+An :class:`Evaluation` is written as the evaluation file
+(docs/inputs.md#evaluation-file), which the independent checker compares with
+its own figures.
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 
 from safesadf.design import DEFAULT_VARIANT, Design, split_node
@@ -32,6 +38,9 @@ from safesadf.patterns.superpose import Superposition, superpose
 
 __all__ = ["DesignMismatch", "Evaluation", "Evaluator", "GroupModel", "Timing", "Violation",
            "core_name"]
+
+EVALUATION_FORMAT = "safesadf-evaluation"
+EVALUATION_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -83,17 +92,23 @@ class Evaluation:
 
     ``period`` maps every application to the period of its group, ``groups``
     lists the applications analysed together, ``memory`` maps every used
-    slot to (memory needed, memory of the core type).
+    slot to (memory needed, memory of the core type). ``exec_time`` maps
+    every health scenario to the execution time of each node on the core it
+    is bound to; ``problem`` names the problem evaluated against.
     """
     period: Mapping[str, float]
     groups: tuple[tuple[str, ...], ...]
     costs: Costs
     memory: Mapping[int, tuple[int, int]]
     violations: tuple[Violation, ...]
+    exec_time: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    problem: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "period", MappingProxyType(dict(self.period)))
         object.__setattr__(self, "memory", MappingProxyType(dict(self.memory)))
+        object.__setattr__(self, "exec_time", MappingProxyType(
+            {s: MappingProxyType(dict(t)) for s, t in self.exec_time.items()}))
 
     @property
     def worst_period(self) -> float:
@@ -108,6 +123,31 @@ class Evaluation:
     @property
     def feasible(self) -> bool:
         return not self.violations
+
+    def to_dict(self) -> dict:
+        """The evaluation file as plain data (docs/inputs.md#evaluation-file):
+        the figures that the checker compares with its own. Violations are
+        left out; they follow from the figures and the problem's bounds."""
+        doc: dict = {"format": EVALUATION_FORMAT, "version": EVALUATION_VERSION}
+        if self.problem is not None:
+            doc["problem"] = self.problem
+        c = self.costs
+        doc["period"] = {a: self.period[a] for a in sorted(self.period)}
+        doc["costs"] = {"hardware": c.hardware, "development": c.development,
+                        "partitioning": c.partitioning, "patterns": c.patterns,
+                        "promotion": c.promotion, "total": c.total}
+        doc["memory"] = [{"slot": s, "used": u, "capacity": cap}
+                         for s, (u, cap) in sorted(self.memory.items())]
+        doc["execution_times"] = {s: dict(sorted(t.items()))
+                                  for s, t in sorted(self.exec_time.items())}
+        return doc
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2) + "\n"
+
+    def save(self, path: str | Path) -> None:
+        """Write the evaluation file."""
+        Path(path).write_text(self.to_json())
 
 
 def core_name(slot: int) -> str:
@@ -187,7 +227,9 @@ class Evaluator:
                           groups=tuple(g.applications for g in groups),
                           costs=costs(problem, design.cores, st.demands, st.patterns),
                           memory={s: (u, c) for s, (u, c) in memory.items()},
-                          violations=tuple(violations))
+                          violations=tuple(violations),
+                          exec_time={st.scenario: st.exec_time},
+                          problem=problem.name)
 
     def models(self, problem: Problem, design: Design,
                superposition: Superposition | None = None) -> tuple[GroupModel, ...]:

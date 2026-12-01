@@ -35,8 +35,10 @@ inputs in `data/`), the design data model with its JSON file
 superposition (`safesadf.patterns.superpose`), and the evaluation of a static
 design: period per application, cost terms with SIL promotion and
 partitioning, memory and constraint violations (`Evaluator.evaluate`; it
-reproduces three of SafeDSE's verified optima). The modes of pattern templates, decoder, search and the
-rest of the checker are designed (see
+reproduces three of SafeDSE's verified optima), and the independent checker
+of static designs (`python -m safesadf.check`), which re-validates a design
+from the input files with its own readers and exact analysis. The modes of
+pattern templates, decoder and search are designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 
 ## Quick start

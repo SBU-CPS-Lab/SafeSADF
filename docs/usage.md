@@ -51,6 +51,8 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_hsdf.py tests/test_oracle.py   # unfolding; exact analysis against SDF3
 .venv/bin/pytest tests/test_design.py tests/test_examples.py   # design file; two-core examples
 .venv/bin/pytest tests/test_catalogue.py tests/test_superpose.py   # pattern catalogue; superposition
+.venv/bin/pytest tests/test_static_optima.py tests/test_cost.py     # static evaluation; cost terms
+.venv/bin/pytest tests/test_check.py         # independent checker
 ```
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
@@ -242,6 +244,42 @@ no entry, a SIL below a node's requirement, ...) raises `DesignMismatch`.
 `safesadf.evaluate.cost.provision` gives the provisioning of a core, its SIL
 and whether partitioning is cheaper than promotion
 ([design.md](design.md#cost-terms-and-sil-provisioning)).
+
+### Checking a design
+
+The independent checker re-validates a design from the input files alone and
+writes a check log ([design.md](design.md#independent-checker), formats in
+[inputs.md](inputs.md#check-log)). It needs no SDF3: its periods are exact.
+
+```bash
+.venv/bin/python -m safesadf.check --problem data/problems/rasta_fm_both3.yaml \
+    --design tests/designs/f_both3.design.json --json-report check.json
+# period c_rasta: 1130 (1130)
+# costs: hardware 426, development 2974, partitioning 0, patterns 6, promotion 0, total 3406
+# check OK: 56 of 56 records ok
+```
+
+The exit status is 0 when every record is ok and 1 otherwise; failing records
+are printed with their reason. `--evaluation E` also compares the figures that
+the evaluator reported for the design, written by `Evaluation.save`
+([inputs.md](inputs.md#evaluation-file)):
+
+```python
+from safesadf.check.checker import Checker
+from safesadf.design import Design
+from safesadf.evaluate.evaluator import Evaluator
+from safesadf.model import load_problem
+
+problem = load_problem("data/problems/rasta_nvp.yaml")
+Evaluator().evaluate(problem, Design.load("tests/designs/v_nvp.design.json")).save("evaluation.json")
+report = Checker("data/problems/rasta_nvp.yaml").check("tests/designs/v_nvp.design.json",
+                                                       "evaluation.json")
+report.ok                       # True: SDF3's 1184.9998 agrees with the exact 1185 within 1e-5
+report.figures["period"]        # {'c_rasta': Fraction(1185, 1)}
+report.failed()                 # (): every record is ok
+```
+
+A `Checker` reads its problem once and can check many designs.
 
 ### Examples
 

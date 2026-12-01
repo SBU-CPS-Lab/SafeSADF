@@ -8,8 +8,10 @@ and describes the static case: one mode in which every pattern component fires.
 
 *Status: the parsers of the SafeDSE formats, the pattern catalogue
 ([below](#pattern-catalogue)) and the problem file are implemented
-(`safesadf.model`), and so is the design file ([below](#design-file),
-`safesadf.design`). The extensions for pattern modes (the `detector`,
+(`safesadf.model`), and so are the design file ([below](#design-file),
+`safesadf.design`), the evaluation file and the check log
+([below](#evaluation-file), `safesadf.evaluate.evaluator`, `safesadf.check`).
+The independent checker reads all of these formats with readers of its own. The extensions for pattern modes (the `detector`,
 `variants` and `reactions` keys, mode-specific WCET keys, failure rates,
 process safety times, `type="fsmsadf"` applications) are the designed format
 below; element and field names may still
@@ -115,6 +117,70 @@ scenario; a SIL outside 0 to 4; a `partitioned` that is not a boolean; a node
 bound twice in one scenario; an empty order; a slot in an order without a
 `cores` entry, or a `cores` entry that no scenario uses; a node name without
 an application part, or of an application that has no actor in `patterns`.
+
+## Evaluation file
+
+The figures that the tool reports for a design, written by `Evaluation.save`
+and compared by the checker with its own (`--evaluation`). The example is
+the evaluation of `tests/designs/v_nvp.design.json` with SDF3, shortened to one
+memory entry and two execution times.
+
+```json
+{
+  "format": "safesadf-evaluation",
+  "version": 1,
+  "problem": "rasta_nvp",
+  "period": {"c_rasta": 1184.9997985500343},
+  "costs": {"hardware": 624, "development": 5046, "partitioning": 0,
+            "patterns": 10, "promotion": 0, "total": 5680},
+  "memory": [{"slot": 0, "used": 6, "capacity": 64000}],
+  "execution_times": {"nominal": {"c_rasta.audspec": 173, "c_rasta.backEnd": 133}}
+}
+```
+
+| Key | Content |
+|---|---|
+| `format`, `version` | `"safesadf-evaluation"` and `1` |
+| `problem` | optional: the name of the problem |
+| `period` | every application's period (a positive number; SDF3's six digits) |
+| `costs` | the integer terms `hardware`, `development`, `partitioning`, `patterns`, `promotion`, `total` ([design.md](design.md#cost-terms-and-sil-provisioning)) |
+| `memory` | one entry per used slot: `slot`, `used` (state of its nodes), `capacity` (its core type's memory) |
+| `execution_times` | per health scenario, the execution time of every bound node on its core |
+
+Reading is as strict as for the design file. Constraint violations are not
+part of the file: they follow from the figures and the problem's bounds.
+
+## Check log
+
+`python -m safesadf.check --json-report R` (or `Report.save`) writes the
+check log ([reasons](design.md#independent-checker)). The example is the log
+of `tests/designs/f_both3.design.json`, shortened:
+
+```json
+{"format": "safesadf-check", "version": 1, "ok": true,
+ "inputs": {"problem": "...", "design": "...", "evaluation": null},
+ "failed": 0,
+ "figures": {"memory": [{"slot": 0, "used": 6, "capacity": 64000}],
+             "period": {"c_rasta": {"exact": "1130", "value": 1130.0}},
+             "costs": {"hardware": 426, "development": 2974, "...": 0}},
+ "checks": [{"kind": "placement", "ok": true, "subject": "c_rasta.frontEnd/c_rasta.frontEnd_c0",
+             "detail": "DIFFERENT_FCR between ...", "relation": "DIFFERENT_FCR",
+             "slots": [0, 6], "cards": [0, 3], "...": "..."}]}
+```
+
+`ok` holds when every record is ok. Exact periods are written as fractions
+(`"847/2"`). Each record has:
+
+* `kind`;
+* `ok`;
+* `subject`: a file, the design, an actor, a node, `slot <n>`, a scenario,
+  or a group of applications joined by `+`;
+* `detail`: a sentence;
+* extra fields that name the nodes, slots, cards, core types, SILs and
+  values that were looked at.
+
+A figure that could not be computed has a failing record with
+`"computed": false` and the checks that blocked it (`blocked_by`).
 
 ## Pattern catalogue
 

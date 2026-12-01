@@ -1,0 +1,193 @@
+"""The checker's own readers of the design file and the evaluation file.
+
+Both are JSON (docs/inputs.md#design-file, docs/inputs.md#evaluation-file).
+Reading is strict about form: unknown, missing and duplicate keys, a wrong
+format name or version, booleans in place of numbers and the reverse are
+errors. The structural rules of a design (a node bound once, every core entry
+used, ...) are not reading errors: they are checked and recorded by the
+checker, so that a broken design gets a record that says what is wrong.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+
+DESIGN_FORMAT = "safesadf-design"
+EVALUATION_FORMAT = "safesadf-evaluation"
+VERSION = 1
+COST_TERMS = ("hardware", "development", "partitioning", "patterns", "promotion", "total")
+
+
+class FileFormatError(ValueError):
+    """A design or evaluation file that cannot be read."""
+
+
+@dataclass(frozen=True)
+class CoreChoice:
+    mode: str
+    sil: int
+    partitioned: bool
+
+
+@dataclass(frozen=True)
+class DesignFile:
+    """``patterns`` maps ``app.actor`` to (pattern, variant); ``scenarios``
+    maps a health scenario to its (slot, order) entries in file order."""
+    problem: str | None
+    patterns: Mapping[str, tuple[str, str]]
+    cores: Mapping[int, CoreChoice]
+    scenarios: Mapping[str, tuple[tuple[int, tuple[str, ...]], ...]]
+
+    def __post_init__(self) -> None:
+        for name in ("patterns", "cores", "scenarios"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+
+
+@dataclass(frozen=True)
+class EvaluationFile:
+    """Figures that the tool reports for a design: ``period`` per
+    application, the cost terms, ``memory`` per slot as (used, capacity),
+    and the execution time of every node per health scenario."""
+    problem: str | None
+    period: Mapping[str, float]
+    costs: Mapping[str, int]
+    memory: Mapping[int, tuple[int, int]]
+    exec_time: Mapping[str, Mapping[str, int]]
+
+    def __post_init__(self) -> None:
+        for name in ("period", "costs", "memory", "exec_time"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+
+
+def _pairs(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise FileFormatError(f"key {k!r} appears twice in one object")
+        out[k] = v
+    return out
+
+
+def _load(path: str | Path) -> object:
+    try:
+        return json.loads(Path(path).read_text(), object_pairs_hook=_pairs)
+    except OSError as e:
+        raise FileFormatError(f"cannot be read ({e})") from None
+    except json.JSONDecodeError as e:
+        raise FileFormatError(f"not valid JSON ({e})") from None
+
+
+def _obj(where: str, x: object, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    if not isinstance(x, dict):
+        raise FileFormatError(f"{where} must be an object")
+    extra = sorted(set(x) - set(required) - set(optional))
+    if extra:
+        raise FileFormatError(f"{where}: unknown key {extra[0]!r}")
+    missing = [k for k in required if k not in x]
+    if missing:
+        raise FileFormatError(f"{where}: missing key {missing[0]!r}")
+    return x
+
+
+def _int(where: str, x: object, low: int = 0, high: int | None = None) -> int:
+    if not isinstance(x, int) or isinstance(x, bool) or x < low or (high is not None and x > high):
+        raise FileFormatError(f"{where}: {x!r} is not an integer from {low}"
+                              + (f" to {high}" if high is not None else ""))
+    return x
+
+
+def _str(where: str, x: object) -> str:
+    if not isinstance(x, str) or not x or x != x.strip():
+        raise FileFormatError(f"{where}: {x!r} is not a non-empty string")
+    return x
+
+
+def _head(doc: object, fmt: str, keys: tuple[str, ...]) -> dict:
+    doc = _obj("the file", doc, ("format", "version", *keys), ("problem",))
+    if doc["format"] != fmt:
+        raise FileFormatError(f"format {doc['format']!r} is not {fmt!r}")
+    if not isinstance(doc["version"], int) or isinstance(doc["version"], bool) \
+            or doc["version"] != VERSION:
+        raise FileFormatError(f"version {doc['version']!r} is not {VERSION}")
+    if "problem" in doc:
+        _str("problem", doc["problem"])
+    return doc
+
+
+def read_design(path: str | Path) -> DesignFile:
+    doc = _head(_load(path), DESIGN_FORMAT, ("patterns", "cores", "scenarios"))
+    if not isinstance(doc["patterns"], dict):
+        raise FileFormatError("patterns must be an object")
+    patterns = {}
+    for actor, c in doc["patterns"].items():
+        c = _obj(f"patterns[{actor!r}]", c, ("pattern", "variant"))
+        patterns[actor] = (_str(f"patterns[{actor!r}].pattern", c["pattern"]),
+                           _str(f"patterns[{actor!r}].variant", c["variant"]))
+    if not isinstance(doc["cores"], list):
+        raise FileFormatError("cores must be a list")
+    cores: dict[int, CoreChoice] = {}
+    for i, c in enumerate(doc["cores"]):
+        where = f"cores[{i}]"
+        c = _obj(where, c, ("slot", "mode", "sil", "partitioned"))
+        slot = _int(f"{where}.slot", c["slot"])
+        if slot in cores:
+            raise FileFormatError(f"{where}: slot {slot} is listed twice")
+        if not isinstance(c["partitioned"], bool):
+            raise FileFormatError(f"{where}.partitioned: {c['partitioned']!r} is not a boolean")
+        cores[slot] = CoreChoice(_str(f"{where}.mode", c["mode"]), _int(f"{where}.sil", c["sil"], 0, 4),
+                                 c["partitioned"])
+    if not isinstance(doc["scenarios"], dict):
+        raise FileFormatError("scenarios must be an object")
+    scenarios = {}
+    for name, entries in doc["scenarios"].items():
+        if not isinstance(entries, list):
+            raise FileFormatError(f"scenarios[{name!r}] must be a list")
+        orders = []
+        seen: set[int] = set()
+        for i, e in enumerate(entries):
+            where = f"scenarios[{name!r}][{i}]"
+            e = _obj(where, e, ("slot", "order"))
+            slot = _int(f"{where}.slot", e["slot"])
+            if slot in seen:
+                raise FileFormatError(f"{where}: slot {slot} has a second order")
+            seen.add(slot)
+            if not isinstance(e["order"], list) or not all(isinstance(n, str) for n in e["order"]):
+                raise FileFormatError(f"{where}.order must be a list of node names")
+            orders.append((slot, tuple(e["order"])))
+        scenarios[name] = tuple(orders)
+    return DesignFile(doc.get("problem"), patterns, cores, scenarios)
+
+
+def read_evaluation(path: str | Path) -> EvaluationFile:
+    doc = _head(_load(path), EVALUATION_FORMAT, ("period", "costs", "memory", "execution_times"))
+    if not isinstance(doc["period"], dict):
+        raise FileFormatError("period must be an object")
+    period = {}
+    for app, p in doc["period"].items():
+        if not isinstance(p, (int, float)) or isinstance(p, bool) or not p > 0:
+            raise FileFormatError(f"period[{app!r}]: {p!r} is not a positive number")
+        period[app] = p
+    c = _obj("costs", doc["costs"], COST_TERMS)
+    costs = {k: _int(f"costs.{k}", c[k]) for k in COST_TERMS}
+    if not isinstance(doc["memory"], list):
+        raise FileFormatError("memory must be a list")
+    memory: dict[int, tuple[int, int]] = {}
+    for i, m in enumerate(doc["memory"]):
+        m = _obj(f"memory[{i}]", m, ("slot", "used", "capacity"))
+        slot = _int(f"memory[{i}].slot", m["slot"])
+        if slot in memory:
+            raise FileFormatError(f"memory[{i}]: slot {slot} is listed twice")
+        memory[slot] = (_int(f"memory[{i}].used", m["used"]),
+                        _int(f"memory[{i}].capacity", m["capacity"]))
+    if not isinstance(doc["execution_times"], dict):
+        raise FileFormatError("execution_times must be an object")
+    exec_time = {}
+    for scenario, times in doc["execution_times"].items():
+        if not isinstance(times, dict):
+            raise FileFormatError(f"execution_times[{scenario!r}] must be an object")
+        exec_time[scenario] = MappingProxyType(
+            {n: _int(f"execution_times[{scenario!r}][{n!r}]", t) for n, t in times.items()})
+    return EvaluationFile(doc.get("problem"), period, costs, memory, exec_time)

@@ -36,7 +36,8 @@ in [inputs.md](inputs.md), the commands in [usage.md](usage.md).
    (throughput per mode, takeover latency, memory).
 5. **search** wraps decode and evaluate as a pymoo problem.
 6. **check** re-validates a reported design from the input files and the
-   design file alone.
+   design file alone, and compares the figures that the tool reports (the
+   evaluation file) with its own.
 
 ## Packages and modules
 
@@ -59,12 +60,14 @@ here but not written.
 | `evaluate/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks | done |
 | `evaluate/backend.py` | analysis interface and its exceptions | done |
 | `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer; analysis by the SDF3 command-line tools | done (throughput) |
-| `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations | done (static designs) |
+| `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations; the evaluation file | done (static designs) |
 | `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2, provisioning per core (promotion versus partitioning) | done |
 | `evaluate/timing.py`, `risk.py` | per-mode timing and takeover latency, risk figure | planned |
 | `search/` | pymoo problem, operators, seeded runs, result files | planned |
 | `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, per-scenario period, deadlock; plain-data input | done |
-| `check/` (rest) | independent checker with its own parsers, unfolding and binding-aware graph | planned |
+| `check/inputs.py`, `check/files.py` | the checker's own readers of the problem file and every input format, of the design file and of the evaluation file | done |
+| `check/structure.py` | the checker's own admissibility, slot layout, direct application of the chosen patterns, repetition vector and unfolding | done |
+| `check/checker.py`, `check/__main__.py` | the independent checker: records per check, exact periods per group of applications, comparison with the evaluation file, check log; `python -m safesadf.check` | done (static designs; modes planned) |
 | `cli.py` | `safesadf analyse`, `search`, `check` | planned |
 
 ## Import rule
@@ -114,6 +117,8 @@ Evaluator.evaluate(problem, design, superposition=None)          # static design
     -> Evaluation(period: {app: float}, groups: ((app, ...), ...), costs: Costs,
                   memory: {slot: (used, capacity)}, violations: (Violation(kind, subject, amount), ...))
 Evaluation.objectives -> (total cost, worst period); .worst_period, .feasible
+Evaluation.exec_time -> {scenario: {app.node: int}}, .problem
+Evaluation.to_dict(), .to_json(), .save(path)                    # the evaluation file
 Evaluator.models(problem, design, superposition=None) -> (GroupModel(applications, model), ...)
 core_name(slot) -> "c<slot>"                                     # core of a slot in the scenario graphs
 # raises DesignMismatch when the design does not fit the problem
@@ -130,6 +135,15 @@ scenario_matrix(scenario) -> {final_token: {initial_token: delay}}
 period(model, scenario), guaranteed_period(model), throughput(model) -> Fraction
 max_cycle_mean(succ) -> Fraction | None
 # raises InvalidModel, Deadlock, Unbounded
+
+# check/ (imports nothing from the other subpackages)
+Checker(problem_path)                                            # raises CheckInputError
+Checker.check(design_path, evaluation_path=None) -> Report
+check(problem_path, design_path, evaluation_path=None) -> Report # an unreadable problem is a failing record
+Report(records, inputs, figures).ok, .failed(kind=None), .records_of(kind), .to_json(), .save(path)
+Record(kind, ok, subject, detail, data)                          # one entry of the check log
+python -m safesadf.check --problem P --design D [--evaluation E] [--json-report R] [--quiet]
+                                                                 # exit status 0 or 1
 
 # design.py (imports nothing from the package; a malformed design raises DesignError)
 PatternChoice(pattern, variant="default")
@@ -182,7 +196,7 @@ decode.decode(problem, genome) -> tuple[Design, list[Violation]]   # never fails
 AnalysisBackend.latency(...)                                       # takeover latency
 Evaluator.evaluate(problem, design)                                # with several health scenarios
 search.run(problem, algorithm, budget, seed) -> result files
-python -m safesadf.check --problem P --design D [--json-report R]   # exit status 0 or 1
+Checker.check for designs with several health scenarios               # per-mode periods, latency
 ```
 
 ### Genome
