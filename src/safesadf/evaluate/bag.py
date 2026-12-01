@@ -2,9 +2,9 @@
 
 The throughput of an application graph alone does not depend on where its
 actors run. To make the analysis see the mapping, each scenario graph is
-extended with the schedule: on every core the actors bound to it form a cycle
+extended with the schedule: on every core the nodes bound to it form a cycle
 in their static order, and the edge that closes the cycle carries one token,
-the core's availability. A core then executes one actor at a time, in the
+the core's availability. A core then executes one node at a time, in the
 given order, and its period is at least the sum of the execution times on it.
 See docs/design.md#binding-aware-scenario-graphs.
 
@@ -13,15 +13,23 @@ carries over a scenario switch. Tokens that a scenario does not use (a core
 that is idle in that scenario, or a channel whose actors do not fire in it)
 are parked: see docs/design.md#persistent-tokens-and-parking.
 
-This module handles homogeneous scenario graphs (all rates 1), in which every
-actor fires once per iteration. Multi-rate graphs are unfolded before this
-point.
+Scenario graphs are homogeneous: every node fires once per iteration. A
+multi-rate application is unfolded first (:mod:`safesadf.evaluate.hsdf`) and
+its firing copies are bound and ordered one by one (:class:`HsdfScenario`).
+A homogeneous graph can also be written down directly (:class:`MappedScenario`).
+
+Names: application names never start with ``_`` and never contain ``__``.
+Names derived from them (firing copies ``actor__k``, edges ``channel__k``,
+tokens ``edge__t<j>``) never start with ``_``; the elements added here (core
+tokens, static-order edges, parking actors) always do, so the two families
+cannot collide.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from safesadf.evaluate.hsdf import HsdfGraph
 from safesadf.model.fsmsadf import Channel, FsmSadf, ModelError, Scenario, State, check_name
 
 
@@ -44,12 +52,12 @@ class AppChannel:
 
 @dataclass(frozen=True)
 class MappedScenario:
-    """A scenario of a mapped design.
+    """A scenario of a mapped design whose graph is written down directly.
 
-    ``exec_time`` gives the actors that fire in this scenario and their
-    execution times on the cores they are bound to. ``schedule`` gives, per
-    core, the static order of the actors bound to it; every actor of the
-    scenario appears in exactly one order.
+    The graph must be homogeneous. ``exec_time`` gives the actors that fire in
+    this scenario and their execution times on the cores they are bound to.
+    ``schedule`` gives, per core, the static order of the actors bound to it;
+    every actor of the scenario appears in exactly one order.
     """
     name: str
     exec_time: Mapping[str, int]
@@ -57,9 +65,26 @@ class MappedScenario:
     schedule: Mapping[str, Sequence[str]]
 
 
+@dataclass(frozen=True)
+class HsdfScenario:
+    """A scenario of a mapped design on an unfolded application graph.
+
+    ``exec_time`` gives the nodes (firing copies) that fire in this scenario
+    and their execution times on the cores they are bound to; either all
+    copies of an actor fire or none. An edge of ``graph`` belongs to the
+    scenario when both its nodes fire; the tokens of the other edges are
+    parked. ``schedule`` gives, per core, the static order of the nodes bound
+    to it; every node that fires appears in exactly one order.
+    """
+    name: str
+    graph: HsdfGraph
+    exec_time: Mapping[str, int]
+    schedule: Mapping[str, Sequence[str]]
+
+
 def _check_user_name(kind: str, name: str) -> None:
-    # Names that start with '_' or contain '__' are reserved for the elements
-    # generated below, so that they can never collide with an input name.
+    # Names that start with '_' or contain '__' are reserved for generated
+    # elements, so that they can never collide with an input name.
     check_name(kind, name)
     if name.startswith("_") or "__" in name:
         raise ModelError(f"{kind} name {name!r}: names starting with '_' or "
@@ -67,15 +92,23 @@ def _check_user_name(kind: str, name: str) -> None:
 
 
 def core_token(core: str) -> str:
-    return f"core__{core}"
+    """The persistent token that stands for the availability of ``core``."""
+    return f"_core__{core}"
 
 
-def _scenario_graph(ms: MappedScenario) -> tuple[dict[str, int], list[Channel]]:
-    _check_user_name("scenario", ms.name)
+def token_names(edge: str, tokens: int) -> tuple[str, ...]:
+    """Names of the initial tokens of an application edge, head of the queue first.
+
+    They depend on the edge alone, so the same edge holds the same tokens in
+    every scenario; the name is the token's position in the queue.
+    """
+    return tuple(f"{edge}__t{j}" for j in range(tokens))
+
+
+def _mapped_channels(ms: MappedScenario) -> tuple[dict[str, int], list[Channel]]:
     exec_time = dict(ms.exec_time)
     for actor in exec_time:
         _check_user_name("actor", actor)
-
     channels: list[Channel] = []
     for ac in ms.channels:
         if ac.name is not None:
@@ -87,35 +120,62 @@ def _scenario_graph(ms: MappedScenario) -> tuple[dict[str, int], list[Channel]]:
         if ac.tokens < 0:
             raise ModelError(f"scenario {ms.name!r}: channel {ac.key!r} has a negative "
                              f"token count")
-        channels.append(Channel(ac.key, ac.src, ac.dst,
-                                tokens=tuple(f"{ac.key}__t{k}" for k in range(ac.tokens))))
+        channels.append(Channel(ac.key, ac.src, ac.dst, tokens=token_names(ac.key, ac.tokens)))
+    return exec_time, channels
+
+
+def _hsdf_channels(hs: HsdfScenario) -> tuple[dict[str, int], list[Channel]]:
+    exec_time = dict(hs.exec_time)
+    graph = hs.graph
+    for node in exec_time:
+        try:
+            graph.node(node)
+        except KeyError:
+            raise ModelError(f"scenario {hs.name!r}: {node!r} is not a node of the "
+                             f"unfolded graph {graph.name!r}") from None
+    for parent in {graph.node(n).parent for n in exec_time}:
+        missing = [c.name for c in graph.copies(parent) if c.name not in exec_time]
+        if missing:
+            raise ModelError(f"scenario {hs.name!r}: some copies of actor {parent!r} fire "
+                             f"but {missing} do not; an actor fires all its copies or none")
+    channels = [Channel(e.name, e.src, e.dst, tokens=token_names(e.name, e.tokens))
+                for e in graph.edges if e.src in exec_time and e.dst in exec_time]
+    return exec_time, channels
+
+
+def _scenario_graph(ms: MappedScenario | HsdfScenario) -> tuple[dict[str, int], list[Channel]]:
+    _check_user_name("scenario", ms.name)
+    if isinstance(ms, HsdfScenario):
+        exec_time, channels = _hsdf_channels(ms)
+    else:
+        exec_time, channels = _mapped_channels(ms)
 
     placed: dict[str, str] = {}
     for core, order in ms.schedule.items():
         _check_user_name("core", core)
-        for actor in order:
-            if actor not in exec_time:
+        for node in order:
+            if node not in exec_time:
                 raise ModelError(f"scenario {ms.name!r}: core {core!r} schedules "
-                                 f"{actor!r}, which does not fire in this scenario")
-            if actor in placed:
-                raise ModelError(f"scenario {ms.name!r}: {actor!r} is scheduled on "
-                                 f"{placed[actor]!r} and on {core!r}")
-            placed[actor] = core
+                                 f"{node!r}, which does not fire in this scenario")
+            if node in placed:
+                raise ModelError(f"scenario {ms.name!r}: {node!r} is scheduled on "
+                                 f"{placed[node]!r} and on {core!r}")
+            placed[node] = core
         if not order:
             continue
         # static order: a -> b -> ... -> z without tokens, z -> a with the core token
         for i, (a, b) in enumerate(zip(order, order[1:])):
-            channels.append(Channel(f"so__{core}__{i}", a, b))
-        channels.append(Channel(f"wrap__{core}", order[-1], order[0],
+            channels.append(Channel(f"_so__{core}__{i}", a, b))
+        channels.append(Channel(f"_wrap__{core}", order[-1], order[0],
                                 tokens=(core_token(core),)))
     unbound = [a for a in exec_time if a not in placed]
     if unbound:
-        raise ModelError(f"scenario {ms.name!r}: actors {unbound} are not bound to a core")
+        raise ModelError(f"scenario {ms.name!r}: {unbound} are not bound to a core")
     return exec_time, channels
 
 
 def build(name: str,
-          scenarios: Sequence[MappedScenario],
+          scenarios: Sequence[MappedScenario | HsdfScenario],
           transitions: Mapping[str, Sequence[str]],
           initial: str,
           detector: str | None = None) -> FsmSadf:
@@ -138,9 +198,9 @@ def build(name: str,
     for sname, (exec_time, channels) in graphs.items():
         present = {t for c in channels for t in c.tokens}
         for t in sorted(tokens - present):
-            actor = f"park__{t}"
+            actor = f"_park__{t}"
             exec_time[actor] = 0
-            channels.append(Channel(f"parked__{t}", actor, actor, tokens=(t,)))
+            channels.append(Channel(f"_parked__{t}", actor, actor, tokens=(t,)))
         built.append(Scenario(sname, exec_time, tuple(channels)))
 
     states = tuple(State(s, s, tuple(transitions.get(s, ()))) for s in graphs)

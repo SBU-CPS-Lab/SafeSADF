@@ -14,8 +14,10 @@ Contents
   - [Bindings per scenario](#bindings-per-scenario)
 - [Timing analysis](#timing-analysis)
   - [Binding-aware scenario graphs](#binding-aware-scenario-graphs)
+  - [SDF to HSDF unfolding](#sdf-to-hsdf-unfolding)
   - [Persistent tokens and parking](#persistent-tokens-and-parking)
   - [Analysis kernel](#analysis-kernel)
+  - [Exact reference analysis](#exact-reference-analysis)
   - [Period of a scenario](#period-of-a-scenario)
   - [Takeover latency](#takeover-latency)
 - [Inputs](#inputs)
@@ -107,13 +109,60 @@ without tokens). `tests/test_one_core.py` checks both sides: all actors on one
 core give the sum of the execution times; one core per actor gives the
 critical cycle of the graph.
 
-The current builder (`evaluate/bag.py`) takes homogeneous scenario graphs, in
-which each actor fires once per iteration. Multi-rate graphs will be unfolded
-to homogeneous graphs before this step, with each firing copy bound and
-ordered separately.
+*Implemented* (`evaluate/bag.py`). Scenario graphs are homogeneous: every
+node fires once per iteration. A multi-rate application is unfolded first
+([SDF to HSDF unfolding](#sdf-to-hsdf-unfolding)), and each firing copy of an
+actor is bound and ordered on its own, so that the copies of a data-parallel
+actor can run on different cores (`tests/test_hsdf.py`: the six DCT copies of
+the JPEG encoder). A homogeneous graph can also be written down directly, as
+in the hand-built examples.
+
+A scenario names the nodes that fire in it. An edge of the unfolded graph
+belongs to the scenario when both its nodes fire; an actor that does not fire
+neither produces nor consumes, and the tokens of its edges are parked. An
+actor fires all its copies or none, because a partial iteration of an actor
+has no meaning.
+
+Names come in two families that cannot collide. Names from the input never
+start with `_` and never contain `__`; names derived from them (copies
+`actor__k`, edges `channel__k`, tokens `edge__t<j>`) keep the first property.
+The elements that the builder adds (core tokens `_core__<core>`, static-order
+edges, parking actors) always start with `_`. Without this rule a channel
+named `core` and a core named `t0` would both produce a token `core__t0`, and
+across scenarios the two would silently become one token.
 
 Communication is ideal: a channel between cores adds no delay. The bus
 described in a platform file is not modelled yet.
+
+### SDF to HSDF unfolding
+
+*Implemented* (`evaluate/hsdf.py`, ported from SafeDSE). A channel with
+production rate `p`, consumption rate `c` and `d` initial tokens carries
+`T = q[src]·p` tokens per iteration. Token `k` is produced by copy `⌊k/p⌋` of
+its source and consumed by copy `⌊((k+d) mod T)/c⌋` of its destination, and the
+HSDF edge that carries it holds `⌊(k+d)/T⌋` initial tokens. Each node records
+its provenance, the SDF actor (`parent`) and the copy (`copy_index`), which
+placement relations and the design refer to. Three properties are checked
+(`check_unfolding`): the node count is the sum of the repetition vector, every
+channel's initial tokens are kept, and every channel has `T` edges.
+
+- **Names.** A copy is `actor` when the actor fires once per iteration and
+  `actor__k` otherwise; an edge is `channel` when it carries one token per
+  iteration and `channel__k` otherwise. A single-rate graph therefore unfolds
+  to itself, with the same names. Input names that start with `_` or contain
+  `__` are rejected, because the generated names rely on them.
+- **No auto-concurrency self-loops.** SafeDSE adds a self-loop with one token
+  to every copy. In a binding-aware graph every node lies on the cycle of its
+  core, which holds one token, so a node can never overlap with its own next
+  firing anyway; the self-loops would add tokens and nothing else. SDF3 does
+  not add them either, so an unbound graph keeps unlimited auto-concurrency
+  in both the multi-rate and the unfolded form, and the two have the same
+  throughput (`tests/test_oracle.py`).
+- **Parallel edges are kept.** Two edges between the same pair of copies are
+  not merged into the one with fewer tokens. Merging is exact for throughput
+  but would remove tokens and lose the provenance of the merged edge; the cost
+  of keeping them is a larger token set, which matters only if analysis time
+  becomes a problem.
 
 ### Persistent tokens and parking
 
@@ -121,6 +170,12 @@ In an FSM-SADF model, initial tokens have names, and a token with the same
 name in two scenarios is the same token: it keeps its production time across
 the switch. The core token has the same name in every scenario, so a core
 that finishes late in one scenario starts late in the next.
+
+The names of an application edge's tokens depend on the edge alone
+(`<edge>__t<j>`), so the same edge holds the same tokens in every scenario. A
+name is a position in the edge's queue, head first, before and after an
+iteration: after an iteration the token named `t0` is the one that was at the
+head of the queue then, which is how SDF3 maps names to tokens.
 
 SDF3 requires that a scenario end with exactly the named tokens with which the
 next scenario starts. A token that a scenario does not use, such as the token
@@ -150,10 +205,56 @@ Properties of the tool that the back end handles:
 | A deadlocked model is reported as throughput 0 | raised as `Deadlock` |
 | An inconsistent model is reported on standard output, with exit status 0 | raised as `InconsistentModel` |
 | The eigenvector analysis (`--algo mpeigen`) did not terminate on models with parked tokens | not used; see [Period of a scenario](#period-of-a-scenario) |
+| Cycles through FSM states that cannot be reached from the initial state do not count, but a deadlock in a scenario that only such states execute gives throughput 0 (`tests/test_sdf3_backend.py`) | `FsmSadf` rejects states that cannot be reached from the initial state: such a state is a modelling mistake, such as a forgotten transition, and would otherwise turn into a deadlock that no allowed sequence reaches |
 
 Every call runs in its own temporary directory under a time limit
 (`AnalysisTimeout`), so parallel evaluations cannot overwrite each other's
 files.
+
+### Exact reference analysis
+
+*Implemented* (`check/maxplus.py`). SDF3's results carry six significant
+digits and come from a program that SafeSADF cannot inspect at run time. An
+exact analysis in rational arithmetic, written from the definitions and
+importing nothing from the rest of SafeSADF, serves as the reference for the
+tests and as the timing analysis of the independent checker. Its input is
+plain data (dictionaries and lists), so the checker can build it from its own
+parsers.
+
+- **Scenario matrix.** One iteration of a scenario is executed symbolically:
+  every initial token starts as its own unit vector, a firing takes its tokens
+  from the heads of its input queues and starts at their maximum, and its
+  result is appended to its output queues. An actor without inputs starts at
+  minus infinity. The final tokens, named by queue position, give the max-plus
+  matrix `M[r][c]` (delay from initial token `c` to final token `r`). An
+  iteration that cannot complete is a deadlock. The firing order does not
+  matter: dataflow is determinate.
+- **Guaranteed throughput.** The max-plus automaton has a node per pair of an
+  FSM state reachable from the initial state and a token, and for every
+  transition `q1 → q2` and every entry `M[r][c]` of the matrix of `q2`'s
+  scenario an edge `(q1, c) → (q2, r)` with that weight. Every scenario counts
+  as one iteration, so the maximum cycle mean of the automaton is the
+  guaranteed period, the worst long-run time per iteration over all allowed
+  scenario sequences; its inverse is the guaranteed throughput.
+- **Algorithm.** Karp's maximum cycle mean (1978), on each strongly connected
+  component, in integers and fractions: exact, short enough to verify by
+  reading, and a different algorithm from SDF3's (Young, Tarjan and Orlin,
+  in floating point), so that agreement between the two is evidence and not a
+  shared mistake. It takes time proportional to nodes times edges of the
+  automaton, which is fine for the sizes tested (up to 38 tokens and three
+  states); a policy-iteration algorithm can replace it if the checker becomes
+  slow on large automata.
+- **Agreement with SDF3.** The semantics above were read in SDF3's source
+  (token queues and naming in its max-plus exploration of the SDF analysis
+  library, the automaton in its FSM-SADF throughput analysis) and are checked
+  by running both: on 200 seeded random mapped models (multi-rate graphs,
+  random bindings and valid static orders, FSMs with one scenario and with
+  three scenarios that park tokens) the guaranteed throughput and every
+  scenario's period agree within SDF3's six digits; both report the same
+  deadlocks; and the exact values of the duplex example (1/24, 1/14, 1/29)
+  are reproduced (`tests/test_oracle.py`). An oracle that names the final
+  tokens of a queue in reverse order disagrees with SDF3 on 17 of the 200
+  models, so the random models do exercise the token order.
 
 ### Period of a scenario
 
@@ -161,7 +262,9 @@ The period of a scenario is the time per iteration when that scenario repeats
 on its own. SafeSADF computes it as the inverse of the throughput of the model
 restricted to that scenario with a self-loop in the state machine
 (`FsmSadf.isolated`). Parking actors form separate cycles with zero weight
-and do not change it.
+and do not change it. The exact analysis computes it as the max-plus
+eigenvalue of the scenario's matrix (the maximum cycle mean of the matrix as a
+graph over tokens).
 
 ### Takeover latency
 
@@ -285,7 +388,9 @@ profile marked as default applies.
 
 ## Independent checker
 
-*Planned.* Every reported design is re-validated by a checker that shares no
+*Planned; its exact timing analysis is implemented
+([Exact reference analysis](#exact-reference-analysis)).* Every reported
+design is re-validated by a checker that shares no
 code with the decoder and the evaluator: it has its own parsers and its own
 exact max-plus analysis in rational arithmetic, and it recomputes every
 derived quantity (bindings against placement relations and SIL limits, static
@@ -302,15 +407,21 @@ SafeDSE's input formats (SDF3 application graphs, both platform dialects, WCET
 table, design constraints, safety specification, cost model) and its pattern
 catalogue are reused; the catalogue is extended with modes
 ([inputs.md](inputs.md)). Its well-formedness checks, guarded superposition
-and SDF-to-HSDF unfolding are carried over. Its verifier is not reused: the
-checker of SafeSADF is written independently, for the same reason as above.
+and SDF-to-HSDF unfolding are carried over (the unfolding without
+auto-concurrency self-loops, see [SDF to HSDF unfolding](#sdf-to-hsdf-unfolding)).
+Its verifier and its exact period computation are not reused: the checker of
+SafeSADF and its max-plus analysis are written independently, for the same
+reason as above.
 
 ---
 
 ## Known limitations
 
 - Communication is ideal (no bus delay, no buffer sizing).
-- The binding-aware graph builder accepts homogeneous scenario graphs only.
-- Analysis results carry six significant digits.
+- SDF3's results carry six significant digits; exact values come from the
+  reference analysis, whose run time grows with nodes times edges of the
+  max-plus automaton.
+- Parallel edges of an unfolded graph are kept, so a model may hold more
+  persistent tokens than its throughput needs.
 - Scenario switches happen at iteration boundaries (delayed detection).
 - The detector and mode manager are trusted.

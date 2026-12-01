@@ -45,7 +45,7 @@ here but not written.
 
 | Module | Responsibility | Status |
 |---|---|---|
-| `model/fsmsadf.py` | FSM-SADF model: scenarios, channels with named persistent tokens, FSM; validation on construction | done |
+| `model/fsmsadf.py` | FSM-SADF model: scenarios, channels with named persistent tokens, FSM; validation on construction (token sets match across transitions, every state reachable) | done |
 | `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification, cost model, design constraints | done |
 | `model/problem.py` | `Problem` and `load_problem`: the problem file, and the checks across inputs | done |
 | `model/errors.py` | `InputError`: file, element and reason of a malformed input | done |
@@ -54,14 +54,15 @@ here but not written.
 | `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
 | `design.py` | the explicit design and its JSON form | planned |
 | `decode/` | genome layout and decoder | planned |
-| `evaluate/bag.py` | binding-aware scenario graphs: one static-order cycle and one token per core, token parking | done for homogeneous graphs |
-| `evaluate/hsdf.py` | SDF to HSDF unfolding with provenance | planned |
+| `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking | done |
+| `evaluate/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks | done |
 | `evaluate/backend.py` | analysis interface and its exceptions | done |
 | `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer; analysis by the SDF3 command-line tools | done (throughput) |
 | `evaluate/evaluator.py` | timing of a model: guaranteed throughput, period per scenario | done (timing) |
 | `evaluate/cost.py`, `timing.py`, `risk.py` | cost terms, takeover latency, risk figure | planned |
 | `search/` | pymoo problem, operators, seeded runs, result files | planned |
-| `check/` | independent checker with its own parsers and its own exact max-plus analysis | planned |
+| `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, per-scenario period, deadlock; plain-data input | done |
+| `check/` (rest) | independent checker with its own parsers, unfolding and binding-aware graph | planned |
 | `cli.py` | `safesadf analyse`, `search`, `check` | planned |
 
 ## Import rule
@@ -83,10 +84,20 @@ State(name, scenario, successors)
 FsmSadf(name, scenarios, states, initial, detector=None)
 FsmSadf.isolated(scenario) -> FsmSadf                    # one scenario repeating forever
 
+# evaluate/hsdf.py
+unfold(g: SdfGraph) -> HsdfGraph(name, nodes, edges, repetition)
+HsdfNode(name, parent, copy_index, type, exec_time, state_size)  # name: actor or actor__k
+HsdfEdge(name, src, dst, tokens, channel, index, token_size)    # name: channel or channel__k
+HsdfGraph.node(name), .copies(parent), .node_names
+check_unfolding(g, h) -> list[str]                              # empty: the three properties hold
+
 # evaluate/bag.py
 AppChannel(src, dst, tokens=0, name=None)
 MappedScenario(name, exec_time, channels, schedule: Mapping[core, Sequence[actor]])
+HsdfScenario(name, graph: HsdfGraph, exec_time: Mapping[node, int],
+             schedule: Mapping[core, Sequence[node]])
 build(name, scenarios, transitions, initial, detector=None) -> FsmSadf
+core_token(core), token_names(edge, tokens)                      # generated token names
 
 # evaluate/backend.py
 class AnalysisBackend(Protocol):
@@ -95,6 +106,12 @@ class AnalysisBackend(Protocol):
 
 # evaluate/evaluator.py
 Evaluator(backend=None).timing(model) -> Timing(throughput, period: Mapping[str, float])
+
+# check/maxplus.py (plain-data input, imports nothing from safesadf; exact Fractions)
+scenario_matrix(scenario) -> {final_token: {initial_token: delay}}
+period(model, scenario), guaranteed_period(model), throughput(model) -> Fraction
+max_cycle_mean(succ) -> Fraction | None
+# raises InvalidModel, Deadlock, Unbounded
 
 # model/ (all immutable; a malformed input raises InputError)
 load_problem(path) -> Problem(name, applications, platform, wcet, constraints, safety, cost_model)

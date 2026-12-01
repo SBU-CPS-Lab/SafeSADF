@@ -185,6 +185,22 @@ class FsmSadf:
             raise ModelError(f"model {self.name!r}: scenarios {sorted(unused)} are "
                              f"not executed by any state")
 
+        # Every state must be reachable from the initial one: an unreachable
+        # state is a modelling mistake, and SDF3 reports a deadlock of its
+        # scenario although no allowed sequence executes it
+        # (docs/design.md#analysis-kernel).
+        reached = {self.initial}
+        stack = [self.initial]
+        while stack:
+            for d in states[stack.pop()].successors:
+                if d not in reached:
+                    reached.add(d)
+                    stack.append(d)
+        unreachable = [q.name for q in self.states if q.name not in reached]
+        if unreachable:
+            raise ModelError(f"model {self.name!r}: states {unreachable} cannot be "
+                             f"reached from the initial state {self.initial!r}")
+
         # A scenario must end with exactly the persistent tokens with which the
         # next one starts; SDF3 rejects the model otherwise.
         for q in self.states:

@@ -48,6 +48,7 @@ python3 -m venv .venv
 .venv/bin/pytest                    # everything
 .venv/bin/pytest -m "not sdf3"      # only tests that do not call SDF3
 .venv/bin/pytest tests/test_inputs.py   # the input readers
+.venv/bin/pytest tests/test_hsdf.py tests/test_oracle.py   # unfolding; exact analysis against SDF3
 ```
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
@@ -107,3 +108,51 @@ timing.period            # {'normal': 14.0..., 'takeover': 29.0..., 'active': 14
   (`Sdf3Backend(timeout=...)`, default 60 s).
 - `Sdf3Backend(keep_dir="some/dir")` also writes every generated SDF3 model
   there, for inspection with the SDF3 tools.
+
+### Multi-rate graphs
+
+A multi-rate application is unfolded first; each firing copy is then bound
+and ordered on its own.
+
+```python
+from safesadf.model.sdf import parse_sdf
+from safesadf.evaluate.hsdf import unfold
+from safesadf.evaluate.bag import HsdfScenario, build
+from safesadf.evaluate.evaluator import Evaluator
+
+h = unfold(parse_sdf("data/apps/d_jpegEnc1.sdf.xml"))
+[n.name for n in h.copies("DCT")]       # ['DCT__0', ..., 'DCT__5']: DCT fires 6 times
+times = {n.name: 5 if n.parent == "DCT" else 1 for n in h.nodes}   # illustrative
+order = [n.name for n in h.nodes]       # a valid order: the actors form a chain
+schedule = {"c0": [n for n in order if h.node(n).parent != "DCT"],
+            "c1": ["DCT__0", "DCT__2", "DCT__4"],
+            "c2": ["DCT__1", "DCT__3", "DCT__5"]}
+model = build("jpeg", [HsdfScenario("run", h, times, schedule)], {"run": ["run"]},
+              initial="run")
+Evaluator().timing(model).throughput    # 0.047619 = 1/21
+```
+
+`HsdfScenario.exec_time` names the copies that fire in the scenario; an actor
+fires all its copies or none, and the tokens of the edges of an actor that
+does not fire are parked. Copy names are `actor__k` for actors that fire more
+than once per iteration, edge names `channel__k` likewise
+([design.md](design.md#sdf-to-hsdf-unfolding)).
+
+### Exact analysis
+
+`safesadf.check.maxplus` computes the same figures exactly, in fractions, from
+plain data. It is the reference for the SDF3 results and the timing analysis
+of the checker ([design.md](design.md#exact-reference-analysis)).
+
+```python
+from safesadf.check import maxplus
+
+# one actor (illustrative time 3) with a self-loop holding two tokens, head first
+model = {"scenarios": {"s": {"actors": {"x": 3},
+                             "channels": [{"src": "x", "dst": "x", "tokens": ["t0", "t1"]}]}},
+         "states": {"q": {"scenario": "s", "next": ["q"]}},
+         "initial": "q"}
+maxplus.scenario_matrix(model["scenarios"]["s"])   # {'t0': {'t1': 0}, 't1': {'t0': 3}}
+maxplus.throughput(model)                          # Fraction(2, 3)
+maxplus.period(model, "s")                         # Fraction(3, 2)
+```
