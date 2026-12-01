@@ -47,6 +47,12 @@ Contents
   - [Violations of the decoder](#violations-of-the-decoder)
   - [Provisioning, platform and static orders](#provisioning-platform-and-static-orders)
 - [Search](#search)
+  - [Algorithm and objectives](#algorithm-and-objectives)
+  - [Constraint handling](#constraint-handling)
+  - [Operators](#operators)
+  - [Evaluation in the search](#evaluation-in-the-search)
+  - [Reported designs and result files](#reported-designs-and-result-files)
+  - [Reference runs](#reference-runs)
 - [Independent checker](#independent-checker)
 - [Reuse from SafeDSE](#reuse-from-safedse)
 - [Known limitations](#known-limitations)
@@ -974,26 +980,196 @@ check that each core takes the cheaper of promotion and partitioning.
 
 ## Search
 
-*Planned.*
+*Implemented for static designs* (`search/`, `safesadf search`). NSGA-II
+(pymoo) varies the decoder's genome ([Genome and decoder](#genome-and-decoder)),
+every genome is decoded and the design evaluated
+([Static evaluation](#static-evaluation)), and the run reports the
+non-dominated feasible designs, each re-validated by the independent checker.
 
-- **Fixed-length genome and decoder** ([Genome and decoder](#genome-and-decoder)).
-  Patterns do not change the topology at run time: every candidate component
-  is instantiated once in a superposed graph and activated by the pattern
-  gene ([Guarded superposition](#guarded-superposition)).
-- **Objectives**: total cost and the worst period over the applications
-  ([Static evaluation](#static-evaluation)); the risk figure joins them with
-  pattern modes.
-- **Constrained dominance for timing constraints.** Throughput per mode,
-  takeover latency and memory become violations, as do the decoder's
-  violations; a feasible design dominates an infeasible one, and among
-  infeasible designs the smaller violation wins.
+- **Fixed-length genome and decoder.** Patterns do not change the topology:
+  every candidate component is instantiated once in a superposed graph and
+  activated by the pattern gene ([Guarded superposition](#guarded-superposition)).
 - **The platform follows from the binding.** A core is bought if something is
   bound to it, which removes allocation genes that disagree with the binding.
 - **Core modes are genes** when a core type has more than one operating mode,
   because the mode changes execution times and price, and SafeDSE's optima
   depend on it.
-- **pymoo** provides the algorithms (NSGA-II for two or three objectives),
-  constraint handling and quality indicators behind one problem definition.
+- **pymoo** provides the algorithm, constraint handling and quality
+  indicators behind one problem definition. Version 0.6.2 or later is
+  required, because the operators draw from the random generator that pymoo
+  passes them; that makes a run reproducible from its seed.
+
+### Algorithm and objectives
+
+- **NSGA-II** for two or three objectives, as is usual in this community;
+  other algorithms are an experiment of their own and can use
+  `SearchProblem` unchanged.
+- **Objectives.** Total cost and the worst period over the applications by
+  default; any of total, hardware, development and promotion cost, period and
+  number of used cores can be chosen (`METRICS`), which covers the metric
+  pairs of SafeDSE's instances. The risk figure joins them with pattern
+  modes.
+- **Budget in evaluations.** A run stops at the end of the first generation
+  that reaches its budget of evaluated genomes. A genome whose design was
+  evaluated before in the run counts, although its figures come from the
+  cache: the budget measures the search's effort, not the analysis time, and
+  stays comparable with algorithms that do not cache.
+
+### Constraint handling
+
+pymoo's constrained dominance: a feasible design dominates an infeasible one,
+and of two infeasible designs the one with the smaller total violation wins
+(binary tournament and survival). Each design has a constraint vector with
+one entry per kind of violation (`CONSTRAINTS`), feasible when all are 0:
+
+| Entry | Value |
+|---|---|
+| `placement`, `promotion`, `wcet` | the decoder's violations ([Violations of the decoder](#violations-of-the-decoder)): rules broken |
+| `period` | sum over the applications of `(period − bound) / bound` where the period exceeds its bound by more than the back end's tolerance |
+| `memory` | sum over the used cores of `(used − capacity) / capacity` where the memory is exceeded |
+
+- **Relative excess** makes periods and memory sizes of different
+  magnitudes comparable, so that pymoo's sum of the entries does not let
+  one unit dominate. A broken decoder rule counts like a bound exceeded by
+  100%.
+- **A design with decoder violations is not evaluated.** The evaluator
+  rejects a binding without WCET entry or a forbidden promotion, so the
+  figures do not exist; its objectives are infinite, and it is ranked only
+  by its violations. No problem in `data/` produces one; the tests make one
+  on a small problem built for the purpose.
+- Throughput per mode and takeover latency join the vector with pattern
+  modes.
+
+### Operators
+
+The genome is a vector of random keys in [0, 1], but its genes are not real
+parameters: pattern, binding and mode genes pick an entry from a list, and
+only the order of the priority genes matters. pymoo's default operators for
+real vectors (simulated binary crossover, polynomial mutation) move keys by
+small steps, which mostly changes nothing or jumps to an arbitrary entry.
+The operators work per block instead:
+
+- **Crossover** (`BlockCrossover`, probability 0.9): uniform crossover over
+  *units*, each taken from one parent with probability one half, the two
+  offspring complementary. A unit is an actor's pattern gene together with
+  the binding genes of all its nodes (its firing copies and component
+  slots), or a single priority gene, or a single mode gene. The binding gene
+  of a component picks from candidates that depend on the pattern and on its
+  group placed before it ([Placement](#placement)); taken without the rest of
+  its actor it would pick from a different list.
+- **Mutation** (`BlockMutation`): each gene is mutated with probability
+  `rate / length of its block`, so that a block's expected number of mutated
+  genes is its rate (default 1 for each block), independent of the problem's
+  size. A pattern, binding or mode gene gets a new key drawn uniformly; a
+  priority key moves by a normal step (standard deviation 0.1, clipped to
+  [0, 1]), which changes the order with its neighbours.
+- **Join.** A mutated binding gene copies, with probability 0.5, the key of
+  another binding gene of the same genome instead of drawing a new key. Nodes
+  with the same candidate list (the same SIL ceiling, WCET entries and no
+  relation between them) and the same key go to the same core, so a join
+  moves a node onto a core that another node already uses. Sharing cores is
+  how designs get cheaper, and it often needs two nodes moved together: a
+  first move that leaves the core count unchanged keeps the cost and usually
+  worsens the period, so the design is dominated and dropped. With a fresh
+  key a node lands on a used core with probability of about one in the
+  number of slots; with a join, much more often. On SafeDSE's f_both3 and
+  f_random_hw, joins were the largest single factor in finding the
+  total-cost optimum ([Reference runs](#reference-runs)).
+- **Duplicates by design.** Offspring that decode to a design already in the
+  population, or to one of their siblings, are replaced (pymoo's duplicate
+  elimination, comparing digests of the decoded designs). Many genomes give
+  the same design (keys of nodes that do not fire, keys that pick the same
+  entry), and without this the population fills with copies.
+
+### Evaluation in the search
+
+- **Cache.** The digest of a design is the SHA-256 of its canonical JSON
+  text. A run keeps the outcome of every design it evaluated; a genome that
+  decodes to a known design is not analysed again.
+- **Process pool.** Decoding (for the digests) and evaluation run in worker
+  processes, each with its own decoder and SDF3 back end; the main process
+  keeps the cache and pymoo. The results do not depend on the number of
+  workers: decoding and evaluation are deterministic and results are taken
+  in submission order (a test compares the result files of one and three
+  workers). The worker processes import the calling script, so a script
+  that runs a search with workers needs the `if __name__ == "__main__":`
+  guard.
+- **SDF3, not the checker's analysis.** The search uses the same back end as
+  the evaluator. The checker's exact analysis would be faster on these sizes,
+  but the evaluator must share no code with the checker
+  ([Independent checker](#independent-checker)).
+
+### Reported designs and result files
+
+- **The front of the run.** The reported designs are the non-dominated
+  feasible designs among *all* designs evaluated in the run, not only the
+  last population: NSGA-II's population is bounded and may drop a design
+  that a later one only ties. Of designs with equal objective vectors (for
+  example the same design on interchangeable cores) the first found is
+  reported.
+- **Evaluated again and checked.** Each reported design is decoded from its
+  stored genome and evaluated again in the main process; different figures
+  would be a bug and stop the run. The design and its evaluation file are
+  written and the independent checker checks both; the verdict is part of
+  the results, and `safesadf search` exits with status 1 when a reported
+  design fails.
+- **Result files** ([inputs.md](inputs.md#search-results)): an evaluation
+  log (CSV, one row per evaluation), the front (CSV), a design, evaluation
+  and check file per front member, and the run's settings and summary
+  (JSON). The CSV files depend only on the problem, the settings and the back
+  end.
+
+### Reference runs
+
+The operator settings were chosen by a comparison on SafeDSE's two
+instances of the exit test (`rasta_fm_both3`, total-cost optimum 3406;
+`rasta_fm_random_hw`, 3349; `tests/designs/README.md`), five seeds (1 to 5)
+per setting, 20,000 evaluations per run, SDF3 as back end. A hit is a run
+whose front contains a feasible design of the optimal total cost; the
+evaluations to hit count from the start of the run. Other settings at their
+defaults.
+
+| Instance | Population | Join | Rates changed | Hits | Evaluations to hit |
+|---|---|---|---|---|---|
+| f_both3 | 100 | 0 | | 0 of 4 | (best 3414 to 3419) |
+| f_both3 | 100 | 0 | binding 2 | 1 of 5 | 19,306 |
+| f_both3 | 100 | 0.5 | | 4 of 5 | 8,271 to 9,359 |
+| f_both3 | 100 | 0.5 | binding 2 | 2 of 5 | 9,066, 19,795 |
+| f_both3 | 100 | 0.8 | binding 2, mode 2 | 4 of 5 | 6,006 to 13,732 |
+| f_both3 | 50 | 0.5 | | 5 of 5 | 3,978 to 18,073 |
+| f_random_hw | 100 | 0.5 | | 3 of 5 | 9,736 to 18,356 |
+| f_random_hw | 50 | 0 | | 1 of 5 | 18,621 |
+| f_random_hw | 50 | 0.5 | | 4 of 5 | 5,136 to 18,211 |
+| f_random_hw | 50 | 0.8 | | 2 of 5 | 2,579, 11,503 |
+
+Without joins the search stalls one core above the optimum: the 3414
+designs of f_both3 spread the four SIL-1 actors over two `cortexM` cores
+where the optimum puts them on one, 8 units of hardware. More binding
+mutations do not replace joins, and a smaller population (more generations
+for the same budget) helps. The defaults are therefore a population of 50,
+join 0.5 and one expected mutation per block, and the exit test gives each
+run 30,000 evaluations, half again the latest hit above. A run of 20,000
+evaluations took 41 to 44 s with 8 worker processes on the development
+machine.
+
+The exit test (`tests/test_search.py`) uses seeds 101 to 110, which played
+no part in choosing the settings: population 50, 30,000 evaluations, 8
+worker processes. SafeDSE's optimum was found in 10 of 10 runs on f_both3
+and 9 of 10 on f_random_hw (the tenth run ended at 3374); no run reported a
+design cheaper than the optimum, and the independent checker accepted every
+reported design of the 20 runs. The test took 22 minutes.
+
+The third instance with a pinned optimum, `rasta_nvp` (explicit-voter
+catalogue, four core types, total-cost optimum 5680), is harder: with the
+same settings and seeds, 5 of 10 runs found the optimum (after 16,873 to
+29,450 evaluations), the other five ended 3 to 8 units above it, at 77 s per
+run. A larger budget or other settings for that instance remain to be
+measured.
+
+The cheapest reported design is not always SafeDSE's design: on f_both3 the
+search also reports total cost 3406 with period 1079, against 1130 for
+SafeDSE's design, which minimised total cost alone and leaves the period
+unoptimised.
 
 ---
 
@@ -1165,3 +1341,9 @@ reason as above.
   stays within one actor copy; a node whose candidates are removed by the
   nodes of other actors (forbidden promotion, modes without WCET entries) is
   bound against a rule and reported as a violation.
+- The search handles static designs only, with NSGA-II only. Its operator
+  settings were chosen on two SafeDSE instances
+  ([Reference runs](#reference-runs)); they are defaults, not tuned per
+  problem, and find the optimum of `rasta_nvp` in only half of the runs at
+  30,000 evaluations. A cached design is not analysed again within a run, but nothing
+  is cached across runs.

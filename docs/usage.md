@@ -55,11 +55,15 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_check.py         # independent checker
 .venv/bin/pytest tests/test_decoder.py       # genome layout and decoder (about 2 minutes)
 SAFESADF_DECODER_GENOMES=500 .venv/bin/pytest tests/test_decoder.py   # fewer random genomes
+.venv/bin/pytest tests/test_search.py        # search (about 25 minutes, 22 of them in the exit test)
+SAFESADF_SEARCH_SEEDS=2 .venv/bin/pytest tests/test_search.py   # fewer seeds in the exit test
 ```
 
 `tests/test_decoder.py` decodes 10,000 random genomes per instance and checks
 each design with the independent checker; `SAFESADF_DECODER_GENOMES` sets a
-smaller count for routine runs.
+smaller count for routine runs. `tests/test_search.py` runs the search ten
+times on each of two instances with 30,000 evaluations each;
+`SAFESADF_SEARCH_SEEDS` sets fewer seeds for routine runs.
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
 
@@ -316,6 +320,61 @@ report.failed()                 # (): every record is ok
 ```
 
 A `Checker` reads its problem once and can check many designs.
+
+### Searching
+
+`safesadf search` searches a problem with NSGA-II for a budget of
+evaluations, reports the non-dominated feasible designs, has the independent
+checker re-validate each of them and writes the result files
+([design.md](design.md#search), formats in
+[inputs.md](inputs.md#search-results)). It calls SDF3.
+
+```bash
+.venv/bin/safesadf search data/problems/rasta_fm_both3.yaml --out runs/both3 \
+    --seeds 1-3 --evaluations 20000 --workers 8
+# seed 1: 20000 evaluations, 18603 designs, 18603 feasible; front 15 (15 of 15 pass the checker); best total_cost 3406, period 235; 46.1 s -> runs/both3/seed-1
+# seed 2: 20000 evaluations, 18554 designs, 18554 feasible; front 14 (14 of 14 pass the checker); best total_cost 3406, period 235; 43.5 s -> runs/both3/seed-2
+# seed 3: 20000 evaluations, 17830 designs, 17830 feasible; front 17 (17 of 17 pass the checker); best total_cost 3406, period 246; 42.5 s -> runs/both3/seed-3
+```
+
+| Option | Meaning |
+|---|---|
+| `--out DIR` | directory of the result files; with several seeds, one subdirectory `seed-<k>` per seed; must be empty or absent |
+| `--seeds S` | `3`, `1-10` or `1,4,7` (default `1`) |
+| `--evaluations N` | budget per run: genomes evaluated, repeats of a design included (default 10000) |
+| `--pop-size N` | population size (default 50) |
+| `--objectives A,B` | from `total_cost`, `period`, `hardware_cost`, `development_cost`, `promotion_cost`, `cores` (default `total_cost,period`) |
+| `--workers N` | evaluation processes (default 1); the results do not depend on it |
+| `--crossover P` | crossover probability (default 0.9) |
+| `--mutation BLOCK=R` | expected mutated genes per block and offspring, repeatable (default 1 for each block) |
+| `--join P` | probability that a mutated binding gene copies another binding gene's key (default 0.5) |
+| `--sigma S` | standard deviation of a priority mutation (default 0.1) |
+| `--no-check` | do not re-validate the reported designs |
+| `--quiet` | print only errors |
+
+The exit status is 0 when every reported design passes the checker, 1 when
+one fails (its `front/<rank>.check.json` says why), and 2 for a usage or input
+error. "best" is the least value of each objective on the front, not one
+design: the cheapest design of seed 1 above, total cost 3406 (SafeDSE's
+optimum), has period 1079. SafeDSE's objectives map to these names as `TOTALCOST` → `total_cost`,
+`THROUGHPUT` → `period`, `HWCOST` → `hardware_cost`, `DEVCOST` →
+`development_cost`, `PROMOTION` → `promotion_cost`, `NPROCS` → `cores`.
+
+From Python:
+
+```python
+from safesadf.search import Settings, run
+
+if __name__ == "__main__":          # needed with workers > 1: the worker processes import the script
+    r = run("data/problems/rasta_fm_both3.yaml",
+            Settings(evaluations=20000, seed=1, workers=8), out="runs/both3-seed1")
+    r.best("total_cost")            # least total cost on the front
+    r.checked                       # True: every reported design passed the checker
+    [m.objectives for m in r.front] # (total cost, worst period) per reported design
+```
+
+`safesadf.search.SearchProblem` is the pymoo problem itself, for other pymoo
+algorithms; `safesadf.search.Worker` decodes and evaluates a single genome.
 
 ### Examples
 

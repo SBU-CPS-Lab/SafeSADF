@@ -65,12 +65,15 @@ here but not written.
 | `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations; the evaluation file | done (static designs) |
 | `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2 | done |
 | `evaluate/timing.py`, `risk.py` | per-mode timing and takeover latency, risk figure | planned |
-| `search/` | pymoo problem, operators, seeded runs, result files | planned |
+| `search/objectives.py` | metrics that can be objectives, the constraint vector (one entry per kind of violation, normalised), `Outcome`, design digest | done (static designs) |
+| `search/operators.py` | block crossover (actor units, priority and mode genes), block mutation with join, duplicates by decoded design | done |
+| `search/problem.py` | `Worker` (decode and evaluate one genome), `SearchProblem` (the pymoo problem: per-run cache by design digest, process pool) | done |
+| `search/run.py` | seeded NSGA-II runs: reported front, re-evaluation and checker of every reported design, result files | done |
 | `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, per-scenario period, deadlock; plain-data input | done |
 | `check/inputs.py`, `check/files.py` | the checker's own readers of the problem file and every input format, of the design file and of the evaluation file | done |
 | `check/structure.py` | the checker's own admissibility, slot layout, direct application of the chosen patterns, repetition vector and unfolding | done |
 | `check/checker.py`, `check/__main__.py` | the independent checker: records per check, exact periods per group of applications, comparison with the evaluation file, check log; `python -m safesadf.check` | done (static designs; modes planned) |
-| `cli.py` | `safesadf analyse`, `search`, `check` | planned |
+| `cli.py` | `safesadf search` | done (`analyse` planned; the checker is `python -m safesadf.check`) |
 
 ## Import rule
 
@@ -80,7 +83,9 @@ them: the unfolding in `model/hsdf.py`, and `DesignMismatch` and `Violation`
 in `design.py`. `design.py` imports nothing from the package, and every
 subpackage except `check` may import it. `check` imports nothing from the other subpackages, so
 that agreement between checker and evaluator is evidence rather than a shared
-mistake ([design.md](design.md#independent-checker)).
+mistake ([design.md](design.md#independent-checker)). `search` may import every
+other subpackage, `check` included: it has the checker re-validate the designs
+it reports. Nothing imports `search` except `cli.py`.
 
 ## Interfaces
 
@@ -207,6 +212,26 @@ placement_obstacle(problem, app, actor, pattern, faults) -> str | None
 slot_layout(patterns) -> (wcet types of slots, slot of each component per pattern)
 ```
 
+# search/ (docs/design.md#search)
+Settings(evaluations=10000, pop_size=100, seed=1, objectives=("total_cost", "period"),
+         workers=1, crossover=0.9, mutation={block: rate}, sigma=0.1, join=0.5)
+run(problem_path, settings=Settings(), out=None, backend=None, check=True) -> RunResult
+RunResult(settings, problem, front: (FrontMember, ...), evaluations, analysed, feasible,
+          seconds, out).best(objective), .checked
+FrontMember(rank, digest, evaluation, objectives, design: Design, figures: Evaluation, check_ok)
+SearchProblem(problem_path | Problem, objectives, backend=None, workers=1)   # pymoo Problem;
+    .cache: {digest: Outcome}, .genome: {digest: genome}, .log: [LogEntry], .digests(X), .close()
+Worker(problem, objectives, backend=None).decode(g), .evaluate(decoded), .outcome(g) -> Outcome
+Outcome(digest, objectives, constraints, violations, evaluated).feasible, .violation
+METRICS: {name: (Evaluation, Design) -> float}; CONSTRAINTS = (placement, promotion, wcet, period, memory)
+constraint_vector(problem, decoder_violations, evaluation) -> tuple[float, ...]
+BlockCrossover(layout, prob, swap=0.5), BlockMutation(layout, rates, sigma, join),
+DesignDuplicates(keys), crossover_units(layout), non_dominated(points) -> [index]
+# backend: a picklable callable without arguments returning an AnalysisBackend; None: SDF3
+safesadf search PROBLEM --out DIR [--seeds 1-10] [--evaluations N] [--pop-size N]
+                [--objectives a,b] [--workers N] [--mutation BLOCK=R] [--join P] [--no-check]
+```
+
 Planned:
 
 ```python
@@ -214,7 +239,7 @@ patterns.health_scenarios(problem, design) -> scenarios and state machine
 Decoder with variants and recovery bindings                          # pattern gene over variants; recovery block
 AnalysisBackend.latency(...)                                       # takeover latency
 Evaluator.evaluate(problem, design)                                # with several health scenarios
-search.run(problem, algorithm, budget, seed) -> result files
+search with other algorithms and constraint handling (experiment switches)
 Checker.check for designs with several health scenarios               # per-mode periods, latency
 ```
 

@@ -11,14 +11,17 @@ license = "BSD-3-Clause"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 # The analysis kernel (SDF3) is an external program: tools/build_sdf3.sh.
-# Further dependencies (pymoo for the search) are added with the code that
-# uses them.
-dependencies = ["pyyaml>=6"]
+# pymoo 0.6.2 passes a random generator to the operators, which the search's
+# operators rely on.
+dependencies = ["pyyaml>=6", "pymoo>=0.6.2,<0.7", "numpy>=2"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: POSIX :: Linux",
     "Topic :: Scientific/Engineering",
 ]
+
+[project.scripts]
+safesadf = "safesadf.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

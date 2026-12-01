@@ -10,7 +10,8 @@ and describes the static case: one mode in which every pattern component fires.
 ([below](#pattern-catalogue)) and the problem file are implemented
 (`safesadf.model`), and so are the design file ([below](#design-file),
 `safesadf.design`), the evaluation file and the check log
-([below](#evaluation-file), `safesadf.evaluate.evaluator`, `safesadf.check`).
+([below](#evaluation-file), `safesadf.evaluate.evaluator`, `safesadf.check`), and
+the result files of a search ([below](#search-results), `safesadf.search`).
 The independent checker reads all of these formats with readers of its own. The extensions for pattern modes (the `detector`,
 `variants` and `reactions` keys, mode-specific WCET keys, failure rates,
 process safety times, `type="fsmsadf"` applications) are the designed format
@@ -181,6 +182,64 @@ of `tests/designs/f_both3.design.json`, shortened:
 
 A figure that could not be computed has a failing record with
 `"computed": false` and the checks that blocked it (`blocked_by`).
+
+## Search results
+
+`safesadf search` (or `safesadf.search.run` with `out`) writes the results of
+one seeded run into an empty directory
+([reasons](design.md#reported-designs-and-result-files)):
+
+```
+run.json                  settings and summary of the run
+evaluations.csv           one row per evaluation
+front.csv                 one row per reported design
+front/<rank>.design.json        the design (design file, above)
+front/<rank>.evaluation.json    its figures (evaluation file, above)
+front/<rank>.check.json         the checker's log of both (check log, above)
+```
+
+`evaluations.csv` has a row for every genome evaluated, in order:
+
+| Column | Content |
+|---|---|
+| `evaluation` | number of the evaluation, from 1 |
+| `generation` | 0 for the initial population, then one per batch of offspring |
+| `digest` | SHA-256 of the design file's canonical text: equal designs have equal digests |
+| `cached` | 1 if the design had been evaluated before in the run (its figures are reused) |
+| `feasible` | 1 if no constraint is violated |
+| one column per objective | its value; empty for a design with decoder violations, which is not evaluated |
+| `violation` | the sum of the constraint vector ([design.md](design.md#constraint-handling)) |
+| `violations` | `kind:subject=amount`, separated by `;` (for example `period:a_sobel=12.5`) |
+
+`front.csv` lists the reported designs: the non-dominated feasible designs
+among all evaluations of the run, one per distinct vector of objectives,
+sorted by the objectives. Its columns are `rank` (the file names in
+`front/`), `digest`, `evaluation` (the first evaluation that gave the
+design), one column per objective, the cost terms `hardware_cost`,
+`development_cost`, `partitioning_cost`, `pattern_cost`, `promotion_cost`,
+the number of used `cores`, `check` (`ok`, `failed`, or empty when not
+checked) and `design` (the path of the design file).
+
+`run.json`:
+
+| Key | Content |
+|---|---|
+| `format`, `version` | `"safesadf-search-run"` and `1` |
+| `problem` | `file` (as given) and `name` |
+| `algorithm` | `"NSGA-II"` |
+| `settings` | `evaluations` (budget), `pop_size`, `seed`, `objectives`, `workers`, `crossover`, `mutation` (expected mutated genes per block), `sigma`, `join` |
+| `constraints` | the kinds of the constraint vector, in order |
+| `backend` | the analysis back end's class |
+| `genes` | the length of the genome |
+| `evaluations`, `designs_analysed`, `designs_feasible` | genomes evaluated, distinct designs among them, distinct feasible designs |
+| `front` | number of reported designs |
+| `best` | per objective, its least value on the front (`null` without a feasible design) |
+| `checked` | per reported design, the checker's verdict (`null` when not checked) |
+| `started`, `seconds` | UTC start time, wall time of the search (without the checks) |
+| `versions` | of `safesadf`, `pymoo` and `numpy` |
+
+`evaluations.csv` and `front.csv` depend only on the problem, the settings
+other than `workers`, and the analysis back end.
 
 ## Pattern catalogue
 

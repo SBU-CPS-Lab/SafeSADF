@@ -39,8 +39,11 @@ reproduces three of SafeDSE's verified optima), and the independent checker
 of static designs (`python -m safesadf.check`), which re-validates a design
 from the input files with its own readers and exact analysis, and the genome
 layout and decoder of the search (`safesadf.decode`), which turns every
-genome within bounds into a design that the checker accepts. The modes of
-pattern templates and the search are designed (see
+genome within bounds into a design that the checker accepts, and the search
+(`safesadf search`): NSGA-II over that genome with operators per gene block,
+evaluation in worker processes, result files, and every reported design
+re-validated by the checker; it finds SafeDSE's total-cost optima of two
+instances. The modes of pattern templates are designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 
 ## Quick start
@@ -53,6 +56,8 @@ tools/build_sdf3.sh                      # fetch and build SDF3 into third_party
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 .venv/bin/pytest                         # all tests, including those that call SDF3
+.venv/bin/safesadf search data/problems/rasta_fm_both3.yaml --out runs/both3 \
+    --evaluations 20000 --workers 8      # result files and checked front in runs/both3
 ```
 
 ```python
