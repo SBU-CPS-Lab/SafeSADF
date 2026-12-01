@@ -214,6 +214,35 @@ multi-rate graphs. Patterns that an actor's SIL or the fault model exclude
 are not offered; patterns that cannot be placed on the platform are dropped
 with a note in `s.notes`. An actor left with no pattern is an `InputError`.
 
+### Evaluating a static design
+
+`Evaluator.evaluate` evaluates a design with one health scenario against its
+problem: the period of every application, the cost terms, the memory of every
+used core and the constraint violations
+([design.md](design.md#static-evaluation)). The design below is SafeDSE's
+total-cost optimum of the same problem (`tests/designs/README.md`).
+
+```python
+from safesadf.design import Design
+from safesadf.evaluate.evaluator import Evaluator
+from safesadf.model import load_problem
+
+problem = load_problem("data/problems/rasta_nvp.yaml")
+design = Design.load("tests/designs/v_nvp.design.json")
+e = Evaluator().evaluate(problem, design)
+e.period            # {'c_rasta': 1184.9997985500343}: 1185 to SDF3's six digits
+e.groups            # (('c_rasta',),): applications that share cores are analysed together
+e.costs             # Costs(hardware=624, development=5046, partitioning=0, patterns=10, promotion=0)
+e.objectives        # (5680, 1184.9997985500343): total cost, worst period
+e.violations        # (): no period bound broken, every core's memory suffices
+```
+
+A design that does not fit its problem (a node bound where the WCET table has
+no entry, a SIL below a node's requirement, ...) raises `DesignMismatch`.
+`safesadf.evaluate.cost.provision` gives the provisioning of a core, its SIL
+and whether partitioning is cheaper than promotion
+([design.md](design.md#cost-terms-and-sil-provisioning)).
+
 ### Examples
 
 `examples/` holds two patterns modelled by hand on two cores, each stated as a

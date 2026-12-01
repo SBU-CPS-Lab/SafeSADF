@@ -22,14 +22,16 @@ Names: application names never start with ``_`` and never contain ``__``.
 Names derived from them (firing copies ``actor__k``, edges ``channel__k``,
 tokens ``edge__t<j>``) never start with ``_``; the elements added here (core
 tokens, static-order edges, parking actors) always do, so the two families
-cannot collide.
+cannot collide. Applications that share cores are analysed in one graph
+(:func:`merge`), with every name qualified by the application's position
+(``A<k>_<name>``), which keeps the first property.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from safesadf.evaluate.hsdf import HsdfGraph
+from safesadf.evaluate.hsdf import HsdfEdge, HsdfGraph, HsdfNode
 from safesadf.model.fsmsadf import Channel, FsmSadf, ModelError, Scenario, State, check_name
 
 
@@ -103,6 +105,35 @@ def token_names(edge: str, tokens: int) -> tuple[str, ...]:
     every scenario; the name is the token's position in the queue.
     """
     return tuple(f"{edge}__t{j}" for j in range(tokens))
+
+
+def qualify(index: int, name: str) -> str:
+    """The name of element ``name`` of the ``index``-th graph in a merged graph.
+
+    ``A<index>_<name>``: the index ends at the first ``_``, so the original
+    name and its graph can be read back, and the result never starts with
+    ``_``, so it stays apart from the generated names.
+    """
+    return f"A{index}_{name}"
+
+
+def merge(name: str, graphs: Sequence[HsdfGraph]) -> HsdfGraph:
+    """One unfolded graph holding several, with every name qualified.
+
+    Applications that share a core are analysed in one model, because the
+    core's static order ties their iterations together
+    (docs/design.md#periods-of-several-applications). Their graphs may use
+    the same names, so node ``n`` of the ``k``-th graph becomes
+    ``qualify(k, n)``; the same holds for parents, edges and channels.
+    """
+    nodes = tuple(HsdfNode(qualify(k, n.name), qualify(k, n.parent), n.copy_index, n.type,
+                           n.exec_time, n.state_size)
+                  for k, g in enumerate(graphs) for n in g.nodes)
+    edges = tuple(HsdfEdge(qualify(k, e.name), qualify(k, e.src), qualify(k, e.dst), e.tokens,
+                           qualify(k, e.channel), e.index, e.token_size)
+                  for k, g in enumerate(graphs) for e in g.edges)
+    repetition = {qualify(k, a): q for k, g in enumerate(graphs) for a, q in g.repetition.items()}
+    return HsdfGraph(name, nodes, edges, repetition)
 
 
 def _mapped_channels(ms: MappedScenario) -> tuple[dict[str, int], list[Channel]]:

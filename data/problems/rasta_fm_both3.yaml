@@ -1,0 +1,9 @@
+# RASTA on the three-type platform under both fault classes, with the pattern
+# catalogue (SafeDSE's instance f_both3).
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed_3type.xml
+wcet: ../WCETs_3type.xml
+constraints: ../desConst.xml
+safety: ../safety_fm_both.xml
+cost_model: ../cost_model.xml
+patterns: ../patterns.yaml

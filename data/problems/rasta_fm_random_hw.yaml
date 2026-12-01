@@ -1,0 +1,9 @@
+# RASTA on the mixed platform without isolation under random hardware faults,
+# with the pattern catalogue (SafeDSE's instance f_random_hw).
+applications: [../apps/c_rasta.hsdf.xml]
+platform: ../platform/mixed_noiso.xml
+wcet: ../WCETs_mixed.xml
+constraints: ../desConst.xml
+safety: ../safety_fm_random_hw.xml
+cost_model: ../cost_model.xml
+patterns: ../patterns.yaml

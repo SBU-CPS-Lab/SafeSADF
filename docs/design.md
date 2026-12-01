@@ -20,6 +20,7 @@ Contents
   - [Analysis kernel](#analysis-kernel)
   - [Exact reference analysis](#exact-reference-analysis)
   - [Period of a scenario](#period-of-a-scenario)
+  - [Periods of several applications](#periods-of-several-applications)
   - [Takeover latency](#takeover-latency)
 - [Inputs](#inputs)
   - [Input checks](#input-checks)
@@ -36,6 +37,9 @@ Contents
   - [What is derived, not stored](#what-is-derived-not-stored)
   - [Names and slots](#names-and-slots)
   - [JSON form](#json-form)
+- [Evaluation](#evaluation)
+  - [Static evaluation](#static-evaluation)
+  - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Search](#search)
 - [Independent checker](#independent-checker)
 - [Reuse from SafeDSE](#reuse-from-safedse)
@@ -180,6 +184,15 @@ edges, parking actors) always start with `_`. Without this rule a channel
 named `core` and a core named `t0` would both produce a token `core__t0`, and
 across scenarios the two would silently become one token.
 
+Applications that share a core are analysed in one model
+([Periods of several applications](#periods-of-several-applications)), and
+their graphs may use the same names. Their unfolded graphs are merged with
+every name qualified by the application's position in the group:
+`A<k>_<name>` (`bag.merge`). The index ends at the first `_`, so the name and
+its application can be read back, and a qualified name never starts with
+`_`, so it stays apart from the generated names. A group of one application
+keeps its plain names.
+
 Communication is ideal: a channel between cores adds no delay. The bus
 described in a platform file is not modelled yet.
 
@@ -315,6 +328,43 @@ and do not change it. The exact analysis computes it as the max-plus
 eigenvalue of the scenario's matrix (the maximum cycle mean of the matrix as a
 graph over tokens).
 
+### Periods of several applications
+
+*Implemented* (`evaluate/evaluator.py`). One iteration of a scenario graph
+fires every node once, and the static order of a core links all nodes bound
+to it in one cycle. Applications that share a core therefore advance in
+lockstep and have one common period, whatever their own graphs would allow.
+Applications on disjoint cores do not interact and have periods of their
+own. SafeDSE couples applications in the same way (one period per connected
+component of its mapping-aware graph), and SafeSADF reports the periods as it
+does:
+
+- Applications that share a core slot, in any health scenario, form a group
+  (the relation is closed transitively). Each group is analysed as a model of
+  its own, and every application reports the period of its group.
+- The period objective is the largest period over the applications
+  (SafeDSE's worst period); each application's period bound is a constraint
+  of its own.
+
+Analysing the groups separately is exact, not an approximation. The tokens of
+two groups never meet in a scenario graph, so every cycle of the max-plus
+automaton (pairs of FSM state and token) stays within one group, and the
+maximum cycle mean of the whole model is the largest of the groups'. The
+smaller models are also faster to analyse. `tests/test_cost.py` checks the
+grouping: disjoint cores give separate periods, a shared core gives one
+common period, and coupling through a chain of shared cores is transitive.
+
+Not taken: one period for the whole system, which would charge an
+application on its own cores with another's slow period; applications on a
+shared core at a fixed ratio of iterations, which needs a rate input that the
+formats lack and departs from SafeDSE; and time budgets per application on a
+shared core, which would replace the static-order model. The first is wrong
+for per-application bounds; the other two are possible extensions.
+
+SafeDSE's period is an integer variable, the least integer at or above the
+maximum cycle mean. SafeSADF reports the maximum cycle mean itself (SDF3 to
+six digits, the checker exactly), so comparisons with SafeDSE round up.
+
 ### Takeover latency
 
 *Open.* The quantity to compare with the process safety time is the
@@ -397,7 +447,8 @@ types.
 
 ### Cost profiles
 
-*Implemented (reading); the cost terms are planned.* The per-SIL development
+*Implemented (reading and pricing, see
+[Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)).* The per-SIL development
 cost multipliers differ greatly between published sources (up to a factor of 3
 at SIL 3), so the profile is an experimental variable: the question to ask is
 whether the best architecture changes when the profile changes. The cost model
@@ -462,9 +513,10 @@ Failure mode `masking` is accepted although SafeDSE's documentation lists
 `none`, `active`, `silent` and `operational` only: its explicit-voter record
 `nvp_three_version` uses it, and the explicit-voter catalogues must load.
 The keys of `dev_cost_multiplier` are not checked against the roles: in that
-record they are `version` and `voter`, and `version` names no role. Pricing
-these multipliers is part of the cost terms, which must decide how such a key
-applies.
+record they are `version` and `voter`, and `version` names no role. The
+multipliers are not priced, as in SafeDSE
+([Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)), so the
+question of how such a key applies does not arise yet.
 
 ### Guarded superposition
 
@@ -607,7 +659,8 @@ disagree with its source, and then one of them would be wrong silently.
   in `cores`, which must be exactly the slots that some scenario uses. The
   cards to buy are the cards of those slots.
 - **The implemented SIL of a node** follows from the provisioned SIL of its
-  core and from partitioning.
+  core and from partitioning
+  ([Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)).
 - **Execution times** come from the WCET table, for the core type, mode and
   role state of each node.
 - **The scenario state machine** is the fault hypothesis, which follows from
@@ -655,6 +708,103 @@ to text to design, and canonical text to design to text.
 
 ---
 
+## Evaluation
+
+### Static evaluation
+
+*Implemented* (`evaluate/evaluator.py`, `Evaluator.evaluate`). A static design
+has one health scenario. Its evaluation against a problem gives the period of
+every application ([Periods of several applications](#periods-of-several-applications)),
+the cost terms, the memory of every used core and the constraint violations.
+The objectives are total cost and the worst period. Designs with several
+health scenarios are rejected until pattern modes are composed.
+
+The nodes that fire follow from the pattern choice (the active graph of the
+superposition, unfolded). The design must bind exactly these nodes. The
+execution time of a node is the WCET table's entry for its key (an actor's
+key, or a component's resolved key) on the core type and mode of its slot.
+
+- **Errors and violations are kept apart.** A design that does not fit its
+  problem raises `DesignMismatch`. Examples: an actor without a pattern
+  choice, a node that fires but is not bound or one that is bound but does
+  not fire, a slot or mode that does not exist, a binding that the WCET table
+  forbids, a SIL above the core type's ceiling or below a node's
+  requirement, partitioning that the core type does not offer, promotion that
+  the safety specification forbids. The decoder guarantees all of these, so
+  such a design is a bug to report, not a candidate to rank. A constraint
+  that a well-formed design may break is a violation, with the amount by
+  which the bound is exceeded: a period above the application's bound, or a
+  core whose nodes need more memory than its type has. Constrained dominance
+  then ranks infeasible designs by that amount ([Search](#search)).
+- **Tolerance.** SDF3's periods carry six significant digits, so a period
+  within `rel_tol` above its bound counts as meeting it. The checker's exact
+  analysis is meant to decide the borderline cases.
+- **Memory** is the sum of the state sizes of the nodes bound to a core,
+  against the memory of its core type, as in SafeDSE. A component slot has
+  its owner's state size (superposition copies it). A core type whose modes declare different memory
+  sizes has the largest ([Platform and fault containment](#platform-and-fault-containment)).
+- **Reference.** `tests/test_static_optima.py` evaluates three total-cost
+  optima of SafeDSE, which SafeDSE's verifier accepted (`tests/designs/`):
+  RASTA under both fault classes on three core types, under random hardware
+  faults without isolation, and with the explicit-voter catalogue on four
+  core types. The exact periods are 1130, 1079 and 1185, SafeDSE's periods.
+  Hardware, development, partitioning, pattern, total and promotion cost are
+  equal to SafeDSE's in each case.
+
+### Cost terms and SIL provisioning
+
+*Implemented* (`evaluate/cost.py`). The terms are SafeDSE's, so that costs
+can be compared between the two tools:
+
+| Term | Value |
+|---|---|
+| hardware | price of every card that holds a used core slot, plus the price of every used core in its mode |
+| development | `baseline × multiplier[implemented SIL]` summed over the nodes that fire, divided by 100 |
+| partitioning | partitioning cost of the core type of every partitioned core |
+| patterns | recurring cost of the pattern chosen for every actor |
+| total | hardware + development + partitioning + patterns |
+| promotion | `baseline × (multiplier[implemented] − multiplier[required])` summed and divided by 100; part of development, reported on its own |
+
+- **Division by 100 once, on the total.** Multipliers are percentages so that
+  the inputs stay integral. SafeDSE divides the sum, and dividing per node
+  would differ by up to one unit per node, enough to break equality with its
+  results.
+- **Baseline** is the cost model's development cost of the node's task type:
+  the actor's type, or a component's resolved WCET key, as in SafeDSE.
+- **Promotion is reported separately** because it is the quantity the
+  consolidation trade-off is about: buy another core and keep low-SIL
+  software cheap, or share a core and develop it to a SIL it does not need.
+- **`dev_cost_multiplier` is not priced.** SafeDSE records the per-component
+  multipliers of the catalogue but does not price them, and the reference
+  optima depend on that. Every node is priced at its baseline.
+- **No cost model, no evaluation.** Without a cost model development cannot
+  be priced, and a total without it would look like a cost; evaluation then
+  raises an error that names the missing key.
+
+The SIL of a node follows Koopman's rule 2: software that shares a processor
+without a certified isolation argument is developed to the highest SIL on that
+processor. On a core without partitioning a node is implemented at the core's
+provisioned SIL; on a partitioned core at its own required SIL, the cheapest
+SIL that partitioning allows. The provisioned SIL must lie between the
+highest SIL required on the core and the core type's ceiling.
+
+`provision` makes the choice that the decoder takes per core. The provisioned
+SIL is the highest SIL required on the core, because a higher one only adds
+cost. When the core hosts nodes of different SILs, it is partitioned if its
+type offers partitioning and partitioning costs less than promoting the
+lower-SIL nodes. On a tie it is not partitioned: the cost is equal, and an
+unpartitioned core needs no isolation argument. The comparison is made before
+the division by 100, so that rounding cannot decide it. When the safety
+specification forbids promotion, a core with mixed SILs must be partitioned,
+and a type without partitioning cannot host such nodes together.
+
+A design may provision a core above what its nodes require. The evaluator
+accepts and prices this: it is wasteful but not unsafe, and the decoder never
+produces it. (SafeDSE's model instead pins the provisioned SIL to the highest
+implemented SIL, so that its solver cannot raise it for nothing.)
+
+---
+
 ## Search
 
 *Planned.*
@@ -670,6 +820,9 @@ to text to design, and canonical text to design to text.
   priority yields an order that cannot deadlock. An empty candidate list
   counts as a violation. Modulo repair is not used: it reassigns actors
   arbitrarily and destroys what crossover inherited.
+- **Objectives**: total cost and the worst period over the applications
+  ([Static evaluation](#static-evaluation)); the risk figure joins them with
+  pattern modes.
 - **Constrained dominance for timing constraints.** Throughput per mode,
   takeover latency and memory become violations; a feasible design dominates
   an infeasible one, and among infeasible designs the smaller violation wins.
@@ -724,3 +877,9 @@ reason as above.
 - The detector and mode manager are trusted.
 - Every role of a pattern carries the actor's required SIL; `sil_offset`
   (a doer developed below its checker's SIL) is not used yet.
+- The per-component development multipliers of the catalogue are not priced
+  ([Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)).
+- Partitioning is priced per core; a one-off cost of the isolation argument
+  would change the economics when several cores are partitioned.
+- Applications that share a core have one common period
+  ([Periods of several applications](#periods-of-several-applications)).

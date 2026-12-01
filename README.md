@@ -31,8 +31,11 @@ results are checked against, the readers of SafeDSE's input formats with
 the problem file that combines them (`safesadf.model.load_problem`, example
 inputs in `data/`), the design data model with its JSON file
 (`safesadf.design`), two patterns modelled by hand on two cores
-(`examples/`), and SafeDSE's pattern catalogue with its guarded
-superposition (`safesadf.patterns.superpose`). The modes of pattern templates, decoder, search and the
+(`examples/`), SafeDSE's pattern catalogue with its guarded
+superposition (`safesadf.patterns.superpose`), and the evaluation of a static
+design: period per application, cost terms with SIL promotion and
+partitioning, memory and constraint violations (`Evaluator.evaluate`; it
+reproduces three of SafeDSE's verified optima). The modes of pattern templates, decoder, search and the
 rest of the checker are designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 

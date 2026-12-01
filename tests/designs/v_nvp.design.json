@@ -1,0 +1,121 @@
+{
+  "format": "safesadf-design",
+  "version": 1,
+  "problem": "rasta_nvp",
+  "patterns": {
+    "c_rasta.audspec": {
+      "pattern": "none",
+      "variant": "default"
+    },
+    "c_rasta.backEnd": {
+      "pattern": "low_sil_diverse_doer_checker",
+      "variant": "default"
+    },
+    "c_rasta.compJah": {
+      "pattern": "nvp_three_version",
+      "variant": "default"
+    },
+    "c_rasta.frontEnd": {
+      "pattern": "nvp_three_version",
+      "variant": "default"
+    },
+    "c_rasta.powspec": {
+      "pattern": "none",
+      "variant": "default"
+    },
+    "c_rasta.rasta": {
+      "pattern": "none",
+      "variant": "default"
+    },
+    "c_rasta.rastaFilter": {
+      "pattern": "none",
+      "variant": "default"
+    }
+  },
+  "cores": [
+    {
+      "slot": 0,
+      "mode": "standard",
+      "sil": 3,
+      "partitioned": false
+    },
+    {
+      "slot": 1,
+      "mode": "standard",
+      "sil": 2,
+      "partitioned": false
+    },
+    {
+      "slot": 6,
+      "mode": "standard",
+      "sil": 3,
+      "partitioned": false
+    },
+    {
+      "slot": 12,
+      "mode": "standard",
+      "sil": 1,
+      "partitioned": false
+    },
+    {
+      "slot": 13,
+      "mode": "standard",
+      "sil": 2,
+      "partitioned": false
+    },
+    {
+      "slot": 28,
+      "mode": "standard",
+      "sil": 3,
+      "partitioned": false
+    }
+  ],
+  "scenarios": {
+    "nominal": [
+      {
+        "slot": 0,
+        "order": [
+          "c_rasta.frontEnd",
+          "c_rasta.compJah"
+        ]
+      },
+      {
+        "slot": 1,
+        "order": [
+          "c_rasta.backEnd"
+        ]
+      },
+      {
+        "slot": 6,
+        "order": [
+          "c_rasta.frontEnd_c0",
+          "c_rasta.compJah_c0"
+        ]
+      },
+      {
+        "slot": 12,
+        "order": [
+          "c_rasta.rasta",
+          "c_rasta.powspec",
+          "c_rasta.audspec",
+          "c_rasta.rastaFilter"
+        ]
+      },
+      {
+        "slot": 13,
+        "order": [
+          "c_rasta.backEnd_c0"
+        ]
+      },
+      {
+        "slot": 28,
+        "order": [
+          "c_rasta.frontEnd_c1",
+          "c_rasta.frontEnd_c2",
+          "c_rasta.compJah_c1",
+          "c_rasta.compJah_c2"
+        ]
+      }
+    ]
+  }
+}

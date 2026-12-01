@@ -10,9 +10,10 @@ Attarzadeh-Niaki, Shahid Beheshti University). The parsers in src/safesadf/model
 are derived from its input parsers, the SDF to HSDF unfolding in
 src/safesadf/evaluate/hsdf.py is derived from its unfolder, the pattern catalogue
 in src/safesadf/model/catalogue.py and the superposition in
-src/safesadf/patterns/superpose.py are derived from its pattern library, and
-the files in
-data/ (except data/problems/) are copies of its example inputs.
+src/safesadf/patterns/superpose.py are derived from its pattern library, the
+cost terms in src/safesadf/evaluate/cost.py follow its cost model, the files in
+data/ (except data/problems/) are copies of its example inputs, and the
+designs in tests/designs/ are converted from its example solutions.
 
 The benchmark inputs in data/rosvall/ and data/apps/ (application graphs,
 platform, WCET table and design constraints, from the examples of Rosvall and

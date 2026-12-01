@@ -55,12 +55,13 @@ here but not written.
 | `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
 | `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario) and its canonical, versioned JSON form; structural validation | done |
 | `decode/` | genome layout and decoder | planned |
-| `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking | done |
+| `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking; merging the graphs of applications that share cores | done |
 | `evaluate/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks | done |
 | `evaluate/backend.py` | analysis interface and its exceptions | done |
 | `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer; analysis by the SDF3 command-line tools | done (throughput) |
-| `evaluate/evaluator.py` | timing of a model: guaranteed throughput, period per scenario | done (timing) |
-| `evaluate/cost.py`, `timing.py`, `risk.py` | cost terms, takeover latency, risk figure | planned |
+| `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations | done (static designs) |
+| `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2, provisioning per core (promotion versus partitioning) | done |
+| `evaluate/timing.py`, `risk.py` | per-mode timing and takeover latency, risk figure | planned |
 | `search/` | pymoo problem, operators, seeded runs, result files | planned |
 | `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, per-scenario period, deadlock; plain-data input | done |
 | `check/` (rest) | independent checker with its own parsers, unfolding and binding-aware graph | planned |
@@ -100,6 +101,7 @@ HsdfScenario(name, graph: HsdfGraph, exec_time: Mapping[node, int],
              schedule: Mapping[core, Sequence[node]])
 build(name, scenarios, transitions, initial, detector=None) -> FsmSadf
 core_token(core), token_names(edge, tokens)                      # generated token names
+merge(name, graphs) -> HsdfGraph; qualify(k, name) -> "A<k>_<name>"   # applications sharing cores
 
 # evaluate/backend.py
 class AnalysisBackend(Protocol):
@@ -108,6 +110,20 @@ class AnalysisBackend(Protocol):
 
 # evaluate/evaluator.py
 Evaluator(backend=None).timing(model) -> Timing(throughput, period: Mapping[str, float])
+Evaluator.evaluate(problem, design, superposition=None)          # static designs (one health scenario)
+    -> Evaluation(period: {app: float}, groups: ((app, ...), ...), costs: Costs,
+                  memory: {slot: (used, capacity)}, violations: (Violation(kind, subject, amount), ...))
+Evaluation.objectives -> (total cost, worst period); .worst_period, .feasible
+Evaluator.models(problem, design, superposition=None) -> (GroupModel(applications, model), ...)
+core_name(slot) -> "c<slot>"                                     # core of a slot in the scenario graphs
+# raises DesignMismatch when the design does not fit the problem
+
+# evaluate/cost.py
+Costs(hardware, development, partitioning, patterns, promotion).total
+NodeDemand(node, slot, required, baseline)
+costs(problem, cores, demands, patterns) -> Costs
+provision(problem, slot, mode, demands) -> CoreConfig             # rule 2; promotion versus partitioning
+implemented_sil(demand, core_config, allow_promotion=True) -> int
 
 # check/maxplus.py (plain-data input, imports nothing from safesadf; exact Fractions)
 scenario_matrix(scenario) -> {final_token: {initial_token: delay}}
@@ -164,7 +180,7 @@ Planned:
 patterns.health_scenarios(problem, design) -> scenarios and state machine
 decode.decode(problem, genome) -> tuple[Design, list[Violation]]   # never fails on a genome within bounds
 AnalysisBackend.latency(...)                                       # takeover latency
-Evaluator.evaluate(design) -> Evaluation(objectives, violations)
+Evaluator.evaluate(problem, design)                                # with several health scenarios
 search.run(problem, algorithm, budget, seed) -> result files
 python -m safesadf.check --problem P --design D [--json-report R]   # exit status 0 or 1
 ```
