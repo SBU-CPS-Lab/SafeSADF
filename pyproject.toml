@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "safesadf"
+version = "0.1.0.dev0"
+description = "Safety architecture patterns as scenarios of scenario-aware dataflow: timing, cost and risk analysis of mapped designs, and design-space exploration"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+# The analysis kernel (SDF3) is an external program: tools/build_sdf3.sh.
+# Further dependencies (PyYAML for the inputs, pymoo for the search) are added
+# with the code that uses them.
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "sdf3: needs the SDF3 command-line tools (build them with tools/build_sdf3.sh)",
+]

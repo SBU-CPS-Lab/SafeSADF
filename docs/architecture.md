@@ -1,0 +1,144 @@
+# Architecture
+
+SafeSADF is a Python package with an external analysis kernel (SDF3). This
+document describes its parts, their interfaces and which of them exist. The
+reasons behind the choices are in [design.md](design.md), the input formats
+in [inputs.md](inputs.md), the commands in [usage.md](usage.md).
+
+## Pipeline
+
+```
+ inputs (XML, YAML)        model          patterns              decode
+ ------------------        -----          --------              ------
+ application graphs  ─┐                   superposed graph,     genome ──► Design
+ platform, WCETs      ├──► Problem   ──►  pattern templates, ──►  (decoder: placement,
+ safety specification │    (immutable)    health scenarios         SIL limits, static
+ cost model           │                                            orders by construction)
+ pattern catalogue   ─┘                                                │
+                                                                       ▼
+ search (pymoo) ◄── objectives, constraint violations ◄── evaluate: binding-aware
+                                                          FSM-SADF model per design
+                                                          ──► AnalysisBackend (SDF3)
+ reported designs (JSON) ──► check (independent) ──► check log
+```
+
+1. **model** reads the inputs into one immutable `Problem`.
+2. **patterns** superposes every applicable pattern on the application graph
+   (each actor gets component slots guarded by its pattern choice) and turns
+   the chosen patterns' modes into the system's health scenarios and the
+   scenario state machine.
+3. **decode** turns a fixed-length genome into a `Design`: pattern and
+   variant per actor, binding and static order per health scenario, core
+   modes. The platform follows from the binding.
+4. **evaluate** builds the binding-aware FSM-SADF model of a design, has it
+   analysed through the `AnalysisBackend` interface, and computes the
+   objectives (cost, nominal period, risk) and the constraint violations
+   (throughput per mode, takeover latency, memory).
+5. **search** wraps decode and evaluate as a pymoo problem.
+6. **check** re-validates a reported design from the input files and the
+   design file alone.
+
+## Packages and modules
+
+Status: **done** means implemented and tested; **planned** means designed
+here but not written.
+
+| Module | Responsibility | Status |
+|---|---|---|
+| `model/fsmsadf.py` | FSM-SADF model: scenarios, channels with named persistent tokens, FSM; validation on construction | done |
+| `model/` (parsers) | application graphs (SDF, FSM-SADF), platform, WCET table, safety specification, cost model, catalogue; `load_problem` | planned |
+| `patterns/superpose.py` | guarded superposition at SDF level: component slots, guards, placement relations | planned |
+| `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
+| `design.py` | the explicit design and its JSON form | planned |
+| `decode/` | genome layout and decoder | planned |
+| `evaluate/bag.py` | binding-aware scenario graphs: one static-order cycle and one token per core, token parking | done for homogeneous graphs |
+| `evaluate/hsdf.py` | SDF to HSDF unfolding with provenance | planned |
+| `evaluate/backend.py` | analysis interface and its exceptions | done |
+| `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer; analysis by the SDF3 command-line tools | done (throughput) |
+| `evaluate/evaluator.py` | timing of a model: guaranteed throughput, period per scenario | done (timing) |
+| `evaluate/cost.py`, `timing.py`, `risk.py` | cost terms, takeover latency, risk figure | planned |
+| `search/` | pymoo problem, operators, seeded runs, result files | planned |
+| `check/` | independent checker with its own parsers and its own exact max-plus analysis | planned |
+| `cli.py` | `safesadf analyse`, `search`, `check` | planned |
+
+## Import rule
+
+Imports go one way: `model` ← `patterns` ← `decode`, `evaluate` ← `search`.
+`check` imports nothing from the other subpackages, so that agreement between
+checker and evaluator is evidence rather than a shared mistake
+([design.md](design.md#independent-checker)).
+
+## Interfaces
+
+Implemented:
+
+```python
+# model/fsmsadf.py
+Channel(name, src, dst, tokens=(), prod=1, cons=1)      # tokens: persistent token names
+Scenario(name, exec_time: Mapping[str, int], channels)
+State(name, scenario, successors)
+FsmSadf(name, scenarios, states, initial, detector=None)
+FsmSadf.isolated(scenario) -> FsmSadf                    # one scenario repeating forever
+
+# evaluate/bag.py
+AppChannel(src, dst, tokens=0, name=None)
+MappedScenario(name, exec_time, channels, schedule: Mapping[core, Sequence[actor]])
+build(name, scenarios, transitions, initial, detector=None) -> FsmSadf
+
+# evaluate/backend.py
+class AnalysisBackend(Protocol):
+    rel_tol: float
+    def throughput(self, model: FsmSadf) -> float        # raises Deadlock, never returns 0
+
+# evaluate/evaluator.py
+Evaluator(backend=None).timing(model) -> Timing(throughput, period: Mapping[str, float])
+```
+
+Planned:
+
+```python
+model.load_problem(path) -> Problem
+patterns.superpose(problem) -> Superposition
+patterns.health_scenarios(problem, design) -> scenarios and state machine
+Design (design.py), Design.to_json() / Design.from_json()
+decode.decode(problem, genome) -> tuple[Design, list[Violation]]   # never fails on a genome within bounds
+AnalysisBackend.latency(...)                                       # takeover latency
+Evaluator.evaluate(design) -> Evaluation(objectives, violations)
+search.run(problem, algorithm, budget, seed) -> result files
+python -m safesadf.check --problem P --design D [--json-report R]   # exit status 0 or 1
+```
+
+### Genome
+
+Fixed length; one block per kind of decision.
+
+| Block | Gene | Decoding |
+|---|---|---|
+| Pattern | one per actor: a pattern and its variant (hot, warm, cold standby, ...) | activates the pattern's component slots |
+| Binding | one per active node (firing copy) | index into the cores that satisfy the node's placement relations and SIL limit, given the nodes placed before it |
+| Priority | one per node | static order per core by priority-driven list scheduling, which cannot deadlock |
+| Core mode | one per core slot of a type with more than one operating mode | the mode (execution-time factor and price) of the core |
+| Recovery | per fault unit, for the nodes on that unit | the same decoding on the surviving cores |
+
+SIL promotion and partitioning get no genes: the decoder takes, per core, the
+cheaper of the two. Constraints that the decoder cannot guarantee (throughput
+per mode, takeover latency, memory) become violations, handled by constrained
+dominance ([design.md](design.md#search)).
+
+### Design
+
+A design records, per actor, the pattern and its variant; per health
+scenario, the binding of every active node to a core slot and the static order
+of every core; per core slot, its mode, provisioned SIL and partitioning. The
+platform (bought cards and cores) and the implemented SILs follow from these.
+The JSON form of a design is the interface between search and checker.
+
+## Repository layout
+
+```
+src/safesadf/   the package
+tests/          pytest suite; tests marked sdf3 call the SDF3 tools
+tools/          build_sdf3.sh
+docs/           this documentation
+third_party/    SDF3 sources and build (created by tools/build_sdf3.sh, not tracked)
+```
