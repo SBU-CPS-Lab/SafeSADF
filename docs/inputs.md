@@ -7,7 +7,8 @@ reads loads (a test checks this when `SAFEDSE` points to a SafeDSE checkout)
 and describes the static case: one mode in which every pattern component fires.
 
 *Status: the parsers of the SafeDSE formats and the problem file are
-implemented (`safesadf.model`). The extensions for pattern modes (the
+implemented (`safesadf.model`), and so is the design file
+([below](#design-file), `safesadf.design`). The extensions for pattern modes (the
 `detector`, `variants` and `reactions` keys, mode-specific WCET keys, failure
 rates, process safety times, `type="fsmsadf"` applications) and the pattern
 catalogue are the designed format below; element and field names may still
@@ -59,6 +60,56 @@ is declared identically both times.
 Every malformed input raises `InputError` with a message of the form
 `file: <element name='...'>: what is wrong`, for example
 `app.xml: <channel name='ch'>: srcPort='x': actor 'a' has no such port`.
+
+## Design file
+
+A design is the output of the search and the input of the checker. It holds
+the decisions only; the reasons for its fields are in
+[design.md](design.md#design). `Design.save(path)` writes it and
+`Design.load(path)` reads it. The JSON text is canonical, so equal designs
+give equal files. Values in this example are illustrative.
+
+```json
+{
+  "format": "safesadf-design",
+  "version": 1,
+  "problem": "rasta_mixed",
+  "patterns": {
+    "c_rasta.frontEnd": {"pattern": "two_of_two_high_sil", "variant": "default"},
+    "c_rasta.backEnd":  {"pattern": "none", "variant": "default"}
+  },
+  "cores": [
+    {"slot": 0, "mode": "standard", "sil": 3, "partitioned": false},
+    {"slot": 4, "mode": "standard", "sil": 3, "partitioned": false}
+  ],
+  "scenarios": {
+    "nominal": [
+      {"slot": 0, "order": ["c_rasta.frontEnd", "c_rasta.backEnd"]},
+      {"slot": 4, "order": ["c_rasta.frontEnd_b"]}
+    ]
+  }
+}
+```
+
+(`Design.to_json` writes one value per line; the layout above is compressed
+for reading. The name `frontEnd_b` stands for a pattern component, whose
+naming is not fixed yet.)
+
+| Key | Content |
+|---|---|
+| `format`, `version` | `"safesadf-design"` and `1`; any other value is rejected |
+| `problem` | optional: the name of the problem |
+| `patterns` | every actor, as `<application>.<actor>`: its pattern (`none` for an unprotected actor) and variant (`default` for a pattern without variants) |
+| `cores` | one entry per core slot used in some scenario: `slot` (index into the platform's expanded slot list), `mode` (an operating mode of its core type), `sil` (0 to 4, the provisioned SIL), `partitioned` (`true` or `false`) |
+| `scenarios` | per health scenario (an identifier), one entry per core slot it uses: `slot` and `order`, the static order of the nodes bound to it, each `<application>.<node>` |
+
+The binding of a node is the slot whose order holds it. Reading rejects, with
+a message naming the element: unknown, missing or duplicate keys; a slot that
+is negative or not an integer; a slot listed twice in `cores` or in one
+scenario; a SIL outside 0 to 4; a `partitioned` that is not a boolean; a node
+bound twice in one scenario; an empty order; a slot in an order without a
+`cores` entry, or a `cores` entry that no scenario uses; a node name without
+an application part, or of an application that has no actor in `patterns`.
 
 ## Reused and added
 

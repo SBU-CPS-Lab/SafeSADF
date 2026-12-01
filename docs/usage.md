@@ -49,6 +49,7 @@ python3 -m venv .venv
 .venv/bin/pytest -m "not sdf3"      # only tests that do not call SDF3
 .venv/bin/pytest tests/test_inputs.py   # the input readers
 .venv/bin/pytest tests/test_hsdf.py tests/test_oracle.py   # unfolding; exact analysis against SDF3
+.venv/bin/pytest tests/test_design.py tests/test_examples.py   # design file; two-core examples
 ```
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
@@ -156,3 +157,43 @@ maxplus.scenario_matrix(model["scenarios"]["s"])   # {'t0': {'t1': 0}, 't1': {'t
 maxplus.throughput(model)                          # Fraction(2, 3)
 maxplus.period(model, "s")                         # Fraction(3, 2)
 ```
+
+### Designs
+
+A `Design` holds the decisions of a mapped design: pattern and variant per
+actor, mode, provisioned SIL and partitioning per core slot in use, and the
+static order per core slot and health scenario
+([design.md](design.md#design), file format in
+[inputs.md](inputs.md#design-file)).
+
+```python
+from safesadf.design import CoreConfig, Design, PatternChoice
+
+# names, slots and SILs are illustrative
+d = Design(patterns={"app.a": PatternChoice("low_sil_doer_checker"),
+                     "app.b": PatternChoice("none")},
+           cores={0: CoreConfig("default", sil=2), 1: CoreConfig("default", sil=2)},
+           scenarios={"nominal": {0: ["app.a"], 1: ["app.a_chk", "app.b"]},
+                      "fail_safe": {1: ["app.a_chk", "app.b"]}})
+d.binding("nominal")          # {'app.a': 0, 'app.a_chk': 1, 'app.b': 1}
+d.save("design.json")
+Design.load("design.json") == d    # True
+```
+
+A malformed design, built in memory or read from a file, raises `DesignError`
+with the element at fault.
+
+### Examples
+
+`examples/` holds two patterns modelled by hand on two cores, each stated as a
+`Design` from which the static orders of the scenario graphs are taken. Run
+them from the repository root (they call SDF3):
+
+```bash
+.venv/bin/python examples/duplex_standby.py   # design JSON; cold standby 1/14 and 1/29, hot 1/14
+.venv/bin/python examples/doer_checker.py     # design JSON; nominal 15, fail_safe 5, 1/15
+```
+
+Each module docstring derives its values by hand; `tests/test_examples.py`
+checks them against the exact analysis and SDF3
+([design.md](design.md#hand-built-examples)).

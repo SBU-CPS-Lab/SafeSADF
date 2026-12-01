@@ -28,6 +28,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# the hand-built examples are imported by tests/test_examples.py
+pythonpath = ["examples"]
 addopts = "-ra --strict-markers"
 markers = [
     "sdf3: needs the SDF3 command-line tools (build them with tools/build_sdf3.sh)",

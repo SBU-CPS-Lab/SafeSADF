@@ -27,9 +27,11 @@ binding-aware scenario graphs (one static-order cycle per core, each firing
 copy bound and ordered), the analysis interface with its SDF3 implementation,
 the timing part of the evaluator (guaranteed throughput and per-scenario
 period), an exact max-plus analysis in rational arithmetic that SDF3's
-results are checked against, and the readers of SafeDSE's input formats with
+results are checked against, the readers of SafeDSE's input formats with
 the problem file that combines them (`safesadf.model.load_problem`, example
-inputs in `data/`). The pattern templates with modes, decoder, search and the
+inputs in `data/`), the design data model with its JSON file
+(`safesadf.design`), and two patterns modelled by hand on two cores
+(`examples/`). The pattern templates with modes, decoder, search and the
 rest of the checker are designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 

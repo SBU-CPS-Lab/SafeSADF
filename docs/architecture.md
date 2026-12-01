@@ -52,7 +52,7 @@ here but not written.
 | `model/` (catalogue, FSM-SADF application input) | pattern catalogue with modes; applications with scenarios of their own | planned |
 | `patterns/superpose.py` | guarded superposition at SDF level: component slots, guards, placement relations | planned |
 | `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
-| `design.py` | the explicit design and its JSON form | planned |
+| `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario) and its canonical, versioned JSON form; structural validation | done |
 | `decode/` | genome layout and decoder | planned |
 | `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking | done |
 | `evaluate/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks | done |
@@ -68,9 +68,10 @@ here but not written.
 ## Import rule
 
 Imports go one way: `model` ← `patterns` ← `decode`, `evaluate` ← `search`.
-`check` imports nothing from the other subpackages, so that agreement between
-checker and evaluator is evidence rather than a shared mistake
-([design.md](design.md#independent-checker)).
+`design.py` imports nothing from the package, and every subpackage except
+`check` may import it. `check` imports nothing from the other subpackages, so
+that agreement between checker and evaluator is evidence rather than a shared
+mistake ([design.md](design.md#independent-checker)).
 
 ## Interfaces
 
@@ -113,6 +114,15 @@ period(model, scenario), guaranteed_period(model), throughput(model) -> Fraction
 max_cycle_mean(succ) -> Fraction | None
 # raises InvalidModel, Deadlock, Unbounded
 
+# design.py (imports nothing from the package; a malformed design raises DesignError)
+PatternChoice(pattern, variant="default")
+CoreConfig(mode, sil, partitioned=False)
+Design(patterns: {app.actor: PatternChoice}, cores: {slot: CoreConfig},
+       scenarios: {health scenario: {slot: (app.node, ...)}}, problem=None)
+Design.binding(scenario) -> {app.node: slot}, .used_slots() -> frozenset[slot]
+Design.to_json() -> str, Design.from_json(text), .save(path), Design.load(path)
+split_node("app.node") -> ("app", "node")
+
 # model/ (all immutable; a malformed input raises InputError)
 load_problem(path) -> Problem(name, applications, platform, wcet, constraints, safety, cost_model)
 Problem.required_sil(app, actor), .period_bound(app), .cost_profile,
@@ -128,7 +138,6 @@ Planned:
 ```python
 patterns.superpose(problem) -> Superposition
 patterns.health_scenarios(problem, design) -> scenarios and state machine
-Design (design.py), Design.to_json() / Design.from_json()
 decode.decode(problem, genome) -> tuple[Design, list[Violation]]   # never fails on a genome within bounds
 AnalysisBackend.latency(...)                                       # takeover latency
 Evaluator.evaluate(design) -> Evaluation(objectives, violations)
@@ -155,17 +164,23 @@ dominance ([design.md](design.md#search)).
 
 ### Design
 
-A design records, per actor, the pattern and its variant; per health
-scenario, the binding of every active node to a core slot and the static order
-of every core; per core slot, its mode, provisioned SIL and partitioning. The
-platform (bought cards and cores) and the implemented SILs follow from these.
-The JSON form of a design is the interface between search and checker.
+A design (`design.py`) records, per actor, the pattern and its variant; per
+health scenario, the static order of the nodes on every core slot it uses,
+from which the binding follows; per core slot in use, its mode, provisioned
+SIL and partitioning. The platform (bought cards and cores), the implemented
+SILs, execution times and the scenario state machine follow from these and
+are not stored ([design.md](design.md#design)). The JSON form of a design
+([inputs.md](inputs.md#design-file)) is the interface between search and
+checker. `design.py` sits at the top of the package and imports nothing from
+it, so `decode`, `evaluate` and `search` can share it. The checker does not
+import it: it reads the JSON form with its own parser.
 
 ## Repository layout
 
 ```
 src/safesadf/   the package
 data/           input files for tests and examples (SafeDSE's inputs, problem files)
+examples/       hand-built models: duplex standby and doer/checker on two cores
 tests/          pytest suite; tests marked sdf3 call the SDF3 tools
 tools/          build_sdf3.sh
 docs/           this documentation

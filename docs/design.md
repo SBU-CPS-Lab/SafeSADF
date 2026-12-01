@@ -12,6 +12,7 @@ Contents
   - [Health scenarios and the fault hypothesis](#health-scenarios-and-the-fault-hypothesis)
   - [Switching at iteration boundaries](#switching-at-iteration-boundaries)
   - [Bindings per scenario](#bindings-per-scenario)
+  - [Hand-built examples](#hand-built-examples)
 - [Timing analysis](#timing-analysis)
   - [Binding-aware scenario graphs](#binding-aware-scenario-graphs)
   - [SDF to HSDF unfolding](#sdf-to-hsdf-unfolding)
@@ -25,6 +26,11 @@ Contents
   - [Platform and fault containment](#platform-and-fault-containment)
   - [WCET table and forbidden bindings](#wcet-table-and-forbidden-bindings)
   - [Cost profiles](#cost-profiles)
+- [Design](#design)
+  - [What a design records](#what-a-design-records)
+  - [What is derived, not stored](#what-is-derived-not-stored)
+  - [Names and slots](#names-and-slots)
+  - [JSON form](#json-form)
 - [Search](#search)
 - [Independent checker](#independent-checker)
 - [Reuse from SafeDSE](#reuse-from-safedse)
@@ -86,11 +92,49 @@ over all allowed scenario sequences.
 
 ### Bindings per scenario
 
-*Planned.* Application scenarios (input-dependent behaviour) may change every
-iteration, so moving actors between cores when they change is unrealistic:
-all application scenarios share one binding. Health scenarios change rarely
-and persist, so each failure scenario may have its own recovery binding, with
-a one-time migration delay.
+*Planned; the design already holds a binding per health scenario
+([Design](#design)).* Application scenarios (input-dependent behaviour) may
+change every iteration, so moving actors between cores when they change is
+unrealistic: all application scenarios share one binding. Health scenarios
+change rarely and persist, so each failure scenario may have its own recovery
+binding, with a one-time migration delay.
+
+### Hand-built examples
+
+*Implemented* (`examples/duplex_standby.py`, `examples/doer_checker.py`,
+`tests/test_examples.py`). Two patterns are modelled by hand on two cores,
+each core its own fault containment region. Both state their mapping as a
+`Design`, and the static orders of the scenario graphs are taken from it. The
+fault considered is the loss of the core that holds the protected
+computation. The source, the detector and the sink sit on the other core, so
+under the single-fault hypothesis they survive. All execution times are
+illustrative. The exact analysis gives the values worked out by hand in each
+example, and SDF3 agrees with it.
+
+| Example | Scenarios (period) | Guaranteed throughput |
+|---|---|---|
+| duplex, cold standby, single fault | nominal (14), takeover (29), standby_active (14) | 1/14 |
+| duplex, cold standby, takeovers unrestricted | the same | 1/29 |
+| duplex, hot standby | nominal (14; 24 on one core) | 1/14 |
+| doer/checker, fail-safe | nominal (15), fail_safe (5) | 1/15 |
+
+- **Duplex structure.** SafeDSE's record `two_of_two_high_sil` folds the
+  comparison into the second channel: the replica compares its result with
+  the owner's and returns the verdict. A standby replica that does not fire
+  cannot compare, so a duplex with standby needs a detector of its own. The
+  example therefore keeps the structure of the one-core model in
+  `tests/test_duplex_standby.py`: primary `P`, backup `B` and detector `D`,
+  with source and sink (times 1, 10, 10, 2, 1; takeover 25). It takes the record's placement relation (`P` and `B` in
+  different fault containment regions).
+- **Doer/checker** follows SafeDSE's record `low_sil_doer_checker`: the
+  checker receives the doer's inputs and result, and returns its verdict over
+  a channel with one initial token. After the fault the pair goes to an
+  absorbing fail-safe scenario. There the doer does not fire, and the sink
+  emits the safe value that the checker holds. There is no takeover
+  scenario.
+- On two cores hot standby costs no throughput in this example. The second
+  core's work, 1 + 10 + 2 + 1, equals the chain through the primary. On one
+  core the hot replica adds its 10 to the period.
 
 ---
 
@@ -355,6 +399,89 @@ whether the best architecture changes when the profile changes. The cost model
 holds several profiles with their sources in the comments of
 `data/cost_model.xml`; the safety specification names the one to use, else the
 profile marked as default applies.
+
+---
+
+## Design
+
+### What a design records
+
+*Implemented* (`design.py`). A `Design` holds the decisions that the search
+makes and the checker re-validates, and nothing else:
+
+| Field | Content |
+|---|---|
+| `patterns` | per actor, the pattern that protects it and the pattern's variant; `none` for an unprotected actor, variant `default` for a catalogue record without variants |
+| `cores` | per core slot in use, its operating mode, the SIL it is provisioned to, and whether it runs certified partitioning |
+| `scenarios` | per health scenario, per core slot that the scenario uses, the static order of the nodes that fire there |
+| `problem` | the name of the problem the design was made for (optional) |
+
+Bindings and static orders belong to health scenarios, because a failure
+scenario may have a binding of its own
+([Bindings per scenario](#bindings-per-scenario)). All application scenarios
+share the binding of their health scenario; the order of an application
+scenario is the health scenario's order restricted to the nodes that fire in
+it. Core mode, provisioned SIL and partitioning are per design, not per
+scenario: they describe hardware that is bought and certified once.
+
+### What is derived, not stored
+
+A quantity that follows from the decisions is not stored. A stored copy could
+disagree with its source, and then one of them would be wrong silently.
+
+- **The binding** follows from the static orders: a node is bound to the slot
+  whose order holds it (`Design.binding(scenario)`). SafeDSE's solutions
+  store both a processor and a successor per node; with orders alone the two
+  cannot disagree.
+- **The platform** follows from the binding. The cores to buy are the slots
+  in `cores`, which must be exactly the slots that some scenario uses. The
+  cards to buy are the cards of those slots.
+- **The implemented SIL of a node** follows from the provisioned SIL of its
+  core and from partitioning.
+- **Execution times** come from the WCET table, for the core type, mode and
+  role state of each node.
+- **The scenario state machine** is the fault hypothesis, which follows from
+  the patterns and the safety specification. It is not a decision.
+
+The checker recomputes all of these
+([Independent checker](#independent-checker)). The provisioned SIL is stored
+although the decoder computes it by a rule. It records the decoder's choice
+between promotion and partitioning, which the checker then verifies against
+the required SILs.
+
+### Names and slots
+
+An actor or a node is named `<application>.<node>`, because applications are
+separate graphs whose actors may share names (the same convention as in the
+safety specification). A node is an actor's firing copy (`actor`, or
+`actor__k` for an actor that fires several times per iteration) or a
+component that a pattern adds. Node names contain no `.`, so a name splits
+at its last `.`. A core slot is an index into the platform's expanded slot
+list (`Problem.platform.slots`), as in SafeDSE's solutions. Scenario names
+are identifiers, because they become scenario names of the FSM-SADF model.
+
+A design is validated for structure when it is built. Each node is bound at
+most once per scenario, orders are not empty, every slot in an order has a
+core entry and every core entry is used, SILs lie in 0 to 4, and a node
+belongs to an application that has actors in the design. Whether the design
+fits a problem is checked by the decoder, which builds it, and by the
+checker, which reads it independently. The checks include that every actor is
+present, slots and modes exist, the right nodes are active, and placement
+relations and SIL limits hold.
+
+### JSON form
+
+The JSON form is the interface between the search, which writes it, and the
+checker, which reads it with its own parser ([inputs.md](inputs.md#design-file)).
+It names its format and version, so that a file from another version is
+rejected rather than misread. Reading is strict: unknown and duplicate keys,
+booleans in place of numbers and the reverse are errors.
+
+The text is canonical: actors sorted by name, cores and orders sorted by
+slot, scenarios by name, fixed indentation. The same design therefore always
+gives the same text, and designs can be compared and versioned as files. The
+tests check the round trip in both directions on 200 random designs: design
+to text to design, and canonical text to design to text.
 
 ---
 
