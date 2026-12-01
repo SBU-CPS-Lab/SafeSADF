@@ -18,31 +18,29 @@ of development, not added to it.
 
 SIL of a node (Koopman's rule 2): on a core without certified partitioning a
 node is developed to the core's provisioned SIL; on a partitioned core it is
-developed to its own required SIL. :func:`provision` chooses, per core, the
-cheaper of promotion and partitioning.
+developed to its own required SIL. The choice between promotion and
+partitioning is the decoder's (:func:`safesadf.decode.provision.provision`);
+here every valid choice is priced.
 
 A design that does not fit the problem (a SIL above the core type's ceiling,
 a required SIL above the core's provisioned SIL, partitioning on a core type
 that does not offer it, promotion where the safety specification forbids it)
-raises :class:`DesignMismatch`. Such a design is malformed, not merely
-infeasible: the decoder never produces one.
+raises :class:`~safesadf.design.DesignMismatch`. Such a design is malformed,
+not merely infeasible: the decoder produces one only together with a
+violation that marks it infeasible (docs/design.md#violations-of-the-decoder).
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from safesadf.design import CoreConfig
+from safesadf.design import CoreConfig, DesignMismatch
 from safesadf.model.catalogue import Catalogue
 from safesadf.model.cost import CostProfile
 from safesadf.model.platform import CoreType, Platform
 from safesadf.model.problem import Problem
 
 NO_PATTERN = "none"
-
-
-class DesignMismatch(ValueError):
-    """The design does not fit the problem it is evaluated against."""
 
 
 @dataclass(frozen=True)
@@ -181,42 +179,3 @@ def costs(problem: Problem, cores: Mapping[int, CoreConfig],
                  partitioning=partitioning_cost(problem.platform, cores),
                  patterns=pattern_cost(problem.catalogue, patterns),
                  promotion=promo)
-
-
-# ---------------------------------------------------------------------------
-# Provisioning
-# ---------------------------------------------------------------------------
-def provision(problem: Problem, slot: int, mode: str,
-              demands: Sequence[NodeDemand]) -> CoreConfig:
-    """The provisioning of a core in ``mode`` that hosts ``demands``.
-
-    The core is provisioned to the highest SIL its nodes require (rule 2; a
-    higher SIL would only add cost). It is partitioned when the nodes require
-    different SILs, its type offers partitioning, and partitioning costs less
-    than promoting the lower-SIL nodes; on a tie it is not partitioned. When
-    the safety specification forbids promotion, a core with mixed SILs must
-    be partitioned. Costs are compared before the division by 100, so that
-    rounding cannot decide.
-    """
-    ct = core_type(problem.platform, slot)
-    sil = max((d.required for d in demands), default=0)
-    if sil > ct.max_sil:
-        raise DesignMismatch(f"slot {slot} ({ct.model}) can be certified to SIL {ct.max_sil} "
-                             f"at most; its nodes require SIL {sil}")
-    if any(d.required < sil for d in demands):
-        if not problem.safety.allow_promotion:
-            if not ct.partitionable:
-                raise DesignMismatch(f"slot {slot} ({ct.model}) hosts nodes of different SILs, "
-                                     f"promotion is forbidden and the core type offers no "
-                                     f"partitioning")
-            return CoreConfig(mode, sil, partitioned=True)
-        if ct.partitionable:
-            profile = problem.cost_profile
-            if profile is None:
-                raise DesignMismatch("the problem has no cost model, so promotion and "
-                                     "partitioning cannot be compared")
-            promotion = sum(d.baseline * (profile.multiplier(sil) - profile.multiplier(d.required))
-                            for d in demands)
-            if 100 * ct.partition_cost < promotion:
-                return CoreConfig(mode, sil, partitioned=True)
-    return CoreConfig(mode, sil, partitioned=False)

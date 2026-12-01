@@ -54,14 +54,16 @@ here but not written.
 | `model/` (FSM-SADF application input) | applications with scenarios of their own | planned |
 | `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy | done |
 | `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
-| `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario) and its canonical, versioned JSON form; structural validation | done |
-| `decode/` | genome layout and decoder | planned |
+| `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario) and its canonical, versioned JSON form; structural validation; the types that decoder and evaluator share (`DesignMismatch`, `Violation`) | done |
+| `decode/layout.py` | genome layout: pattern, binding, priority and core-mode blocks of random keys, bounds, gene names, placement order of the nodes | done (static designs) |
+| `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling, violations | done (static designs) |
+| `decode/provision.py` | SIL provisioning of a core: promotion versus partitioning | done |
 | `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking; merging the graphs of applications that share cores | done |
-| `evaluate/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks | done |
+| `model/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks (used by `decode` and `evaluate`) | done |
 | `evaluate/backend.py` | analysis interface and its exceptions | done |
 | `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer; analysis by the SDF3 command-line tools | done (throughput) |
 | `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations; the evaluation file | done (static designs) |
-| `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2, provisioning per core (promotion versus partitioning) | done |
+| `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2 | done |
 | `evaluate/timing.py`, `risk.py` | per-mode timing and takeover latency, risk figure | planned |
 | `search/` | pymoo problem, operators, seeded runs, result files | planned |
 | `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, per-scenario period, deadlock; plain-data input | done |
@@ -73,8 +75,10 @@ here but not written.
 ## Import rule
 
 Imports go one way: `model` ← `patterns` ← `decode`, `evaluate` ← `search`.
-`design.py` imports nothing from the package, and every subpackage except
-`check` may import it. `check` imports nothing from the other subpackages, so
+`decode` and `evaluate` do not import each other; what both need lies below
+them: the unfolding in `model/hsdf.py`, and `DesignMismatch` and `Violation`
+in `design.py`. `design.py` imports nothing from the package, and every
+subpackage except `check` may import it. `check` imports nothing from the other subpackages, so
 that agreement between checker and evaluator is evidence rather than a shared
 mistake ([design.md](design.md#independent-checker)).
 
@@ -90,7 +94,7 @@ State(name, scenario, successors)
 FsmSadf(name, scenarios, states, initial, detector=None)
 FsmSadf.isolated(scenario) -> FsmSadf                    # one scenario repeating forever
 
-# evaluate/hsdf.py
+# model/hsdf.py
 unfold(g: SdfGraph) -> HsdfGraph(name, nodes, edges, repetition)
 HsdfNode(name, parent, copy_index, type, exec_time, state_size)  # name: actor or actor__k
 HsdfEdge(name, src, dst, tokens, channel, index, token_size)    # name: channel or channel__k
@@ -127,8 +131,20 @@ core_name(slot) -> "c<slot>"                                     # core of a slo
 Costs(hardware, development, partitioning, patterns, promotion).total
 NodeDemand(node, slot, required, baseline)
 costs(problem, cores, demands, patterns) -> Costs
-provision(problem, slot, mode, demands) -> CoreConfig             # rule 2; promotion versus partitioning
 implemented_sil(demand, core_config, allow_promotion=True) -> int
+
+# decode/ (docs/design.md#genome-and-decoder)
+Decoder(problem, superposition=None)                  # raises InputError if no genome can be decoded
+Decoder.layout -> Layout; Decoder.decode(genome) -> Decoded(design, violations)
+decode(problem, genome, superposition=None) -> Decoded # a Decoder for one genome
+# genome: a sequence of layout.size reals in [0, 1]; ValueError otherwise; never fails within bounds
+Layout(patterns: (PatternGene(actor, options), ...), nodes: (NodeSlot, ...),
+       modes: (ModeGene(slot, modes), ...), fixed: {actor: pattern})
+Layout.size, .lower, .upper, .blocks: {"pattern"|"binding"|"priority"|"mode": slice}, .names, .actors
+NodeSlot(name, app, node, parent, owner, copy, key, task_type, required, baseline, patterns, group)
+build_layout(problem, superposition=None) -> Layout; key_index(key, n) -> int   # floor(key * n), capped
+provision(problem, slot, mode, demands) -> CoreConfig  # rule 2; promotion versus partitioning
+SCENARIO = "nominal"                                   # the health scenario of a static design
 
 # check/maxplus.py (plain-data input, imports nothing from safesadf; exact Fractions)
 scenario_matrix(scenario) -> {final_token: {initial_token: delay}}
@@ -146,6 +162,8 @@ python -m safesadf.check --problem P --design D [--evaluation E] [--json-report 
                                                                  # exit status 0 or 1
 
 # design.py (imports nothing from the package; a malformed design raises DesignError)
+DesignMismatch(ValueError)                                       # a design that does not fit its problem
+Violation(kind, subject, amount)                                 # a constraint a design breaks
 PatternChoice(pattern, variant="default")
 CoreConfig(mode, sil, partitioned=False)
 Design(patterns: {app.actor: PatternChoice}, cores: {slot: CoreConfig},
@@ -181,6 +199,7 @@ AppSuperposition(base, graph, applicable, slots, channel_guards, placements, rol
     .node_active(node, choice), .active_graph(choice) -> SdfGraph       # choice: {actor: pattern id}
     .active_placements(choice), .copy_placements() -> (CopyPlacement(u, v, copy, relation, owner, patterns), ...)
 ComponentSlot(name, owner, index, wcet_type, wcet_key, roles: {pattern: role}).patterns
+relation_holds(relation, slot_a, slot_b) -> bool                      # SAME, DIFFERENT, DIFFERENT_FCR, DIVERSE
 Guard(terms: ((actor, frozenset[pattern]), ...)).holds(choice), .conjoin(actor, patterns)
 PlacementPair(u, v, relation, owner, patterns)
 admissible(problem, catalogue, app, actor) -> (pattern ids, notes)    # raises InputError if none
@@ -192,7 +211,7 @@ Planned:
 
 ```python
 patterns.health_scenarios(problem, design) -> scenarios and state machine
-decode.decode(problem, genome) -> tuple[Design, list[Violation]]   # never fails on a genome within bounds
+Decoder with variants and recovery bindings                          # pattern gene over variants; recovery block
 AnalysisBackend.latency(...)                                       # takeover latency
 Evaluator.evaluate(problem, design)                                # with several health scenarios
 search.run(problem, algorithm, budget, seed) -> result files
@@ -201,19 +220,24 @@ Checker.check for designs with several health scenarios               # per-mode
 
 ### Genome
 
-Fixed length; one block per kind of decision.
+Fixed length; one block per kind of decision; every gene a random key in
+[0, 1] that picks entry `⌊k·n⌋` of its list ([design.md](design.md#genome)).
+Implemented: the first four blocks, for static designs.
 
 | Block | Gene | Decoding |
 |---|---|---|
-| Pattern | one per actor: a pattern and its variant (hot, warm, cold standby, ...) | activates the pattern's component slots |
-| Binding | one per active node (firing copy) | index into the cores that satisfy the node's placement relations and SIL limit, given the nodes placed before it |
+| Pattern | one per actor with more than one admissible pattern (later: pattern and variant, such as hot, warm or cold standby) | the pattern; activates its component slots |
+| Binding | one per node of the unfolded superposed graph (firing copy of an actor or a component slot), active or not | index into the node's candidates: the slots, in slot order, whose type can be certified to the node's SIL and has a WCET entry in the slot's mode, that meet the placement relations with the nodes placed before it, and after which the rest of its group can still be placed |
 | Priority | one per node | static order per core by priority-driven list scheduling, which cannot deadlock |
 | Core mode | one per core slot of a type with more than one operating mode | the mode (execution-time factor and price) of the core |
-| Recovery | per fault unit, for the nodes on that unit | the same decoding on the surviving cores |
+| Recovery (planned) | per fault unit, for the nodes on that unit | the same decoding on the surviving cores |
 
 SIL promotion and partitioning get no genes: the decoder takes, per core, the
-cheaper of the two. Constraints that the decoder cannot guarantee (throughput
-per mode, takeover latency, memory) become violations, handled by constrained
+cheaper of the two. A node without candidates is bound against a rule and
+reported as a decoder violation
+([design.md](design.md#violations-of-the-decoder)). Constraints that the
+decoder cannot guarantee (throughput per mode, takeover latency, memory)
+become violations of the evaluation; both kinds are handled by constrained
 dominance ([design.md](design.md#search)).
 
 ### Design

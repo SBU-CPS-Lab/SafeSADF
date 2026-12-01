@@ -48,7 +48,7 @@ from safesadf.check.structure import unfold as check_unfold
 from safesadf.design import CoreConfig, Design, PatternChoice
 from safesadf.evaluate.cost import DesignMismatch
 from safesadf.evaluate.evaluator import Evaluator
-from safesadf.evaluate.hsdf import unfold
+from safesadf.model.hsdf import unfold
 from safesadf.model.problem import load_problem
 from safesadf.patterns.superpose import superpose
 

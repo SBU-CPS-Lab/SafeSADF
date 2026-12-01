@@ -9,7 +9,8 @@ pattern catalogue), combined by
 :class:`~safesadf.model.problem.Problem`. A malformed input raises
 :class:`~safesadf.model.errors.InputError`.
 
-Analysis model: :mod:`~safesadf.model.fsmsadf`.
+Analysis model: :mod:`~safesadf.model.fsmsadf`, and SDF to HSDF unfolding
+(:mod:`~safesadf.model.hsdf`), which the decoder and the evaluator share.
 """
 from .catalogue import Catalogue, Pattern, load_catalogue
 from .constraints import DesignConstraints, parse_constraints

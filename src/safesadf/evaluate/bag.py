@@ -14,7 +14,7 @@ that is idle in that scenario, or a channel whose actors do not fire in it)
 are parked: see docs/design.md#persistent-tokens-and-parking.
 
 Scenario graphs are homogeneous: every node fires once per iteration. A
-multi-rate application is unfolded first (:mod:`safesadf.evaluate.hsdf`) and
+multi-rate application is unfolded first (:mod:`safesadf.model.hsdf`) and
 its firing copies are bound and ordered one by one (:class:`HsdfScenario`).
 A homogeneous graph can also be written down directly (:class:`MappedScenario`).
 
@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from safesadf.evaluate.hsdf import HsdfEdge, HsdfGraph, HsdfNode
+from safesadf.model.hsdf import HsdfEdge, HsdfGraph, HsdfNode
 from safesadf.model.fsmsadf import Channel, FsmSadf, ModelError, Scenario, State, check_name
 
 

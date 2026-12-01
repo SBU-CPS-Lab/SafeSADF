@@ -13,7 +13,7 @@ import random
 from math import gcd
 
 from safesadf.evaluate.bag import HsdfScenario, build, token_names
-from safesadf.evaluate.hsdf import HsdfGraph, unfold
+from safesadf.model.hsdf import HsdfGraph, unfold
 from safesadf.model.fsmsadf import Channel, FsmSadf, Scenario, State
 from safesadf.model.sdf import SdfActor, SdfChannel, SdfGraph
 

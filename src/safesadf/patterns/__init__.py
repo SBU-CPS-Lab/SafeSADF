@@ -7,9 +7,11 @@ patterns' modes into the system's health scenarios and their state machine
 (docs/architecture.md#packages-and-modules).
 """
 from .superpose import (AppSuperposition, ComponentSlot, CopyPlacement, Guard, PlacementPair,
-                        Superposition, admissible, placement_obstacle, slot_layout, superpose)
+                        Superposition, admissible, placement_obstacle, relation_holds,
+                        slot_layout, superpose)
 
 __all__ = [
     "AppSuperposition", "ComponentSlot", "CopyPlacement", "Guard", "PlacementPair",
-    "Superposition", "admissible", "placement_obstacle", "slot_layout", "superpose",
+    "Superposition", "admissible", "placement_obstacle", "relation_holds", "slot_layout",
+    "superpose",
 ]

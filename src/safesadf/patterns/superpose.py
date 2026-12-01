@@ -228,6 +228,21 @@ class Superposition:
 # ---------------------------------------------------------------------------
 # Admissibility
 # ---------------------------------------------------------------------------
+def relation_holds(relation: str, a: Slot, b: Slot) -> bool:
+    """Whether two nodes on slots ``a`` and ``b`` meet a placement relation:
+    ``SAME`` one slot, ``DIFFERENT`` different slots, ``DIFFERENT_FCR``
+    different fault containment regions, ``DIVERSE`` different core types."""
+    if relation == "SAME":
+        return a.index == b.index
+    if relation == "DIFFERENT":
+        return a.index != b.index
+    if relation == "DIFFERENT_FCR":
+        return a.fcr != b.fcr
+    if relation == "DIVERSE":
+        return a.core_type.model != b.core_type.model
+    raise ValueError(f"unknown placement relation {relation!r}")
+
+
 def role_keys(problem: Problem, app: str, actor: str, pattern: Pattern) -> dict[str, str]:
     """The WCET-table key of every role of a pattern applied to an actor."""
     owner_key = problem.wcet_key(app, actor)
@@ -275,15 +290,6 @@ def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
                 pairs.append((x, y, pl.relation))
     fcr_template = {f.index: f.template for f in problem.platform.fcrs}
 
-    def compatible(a: Slot, b: Slot, relation: str) -> bool:
-        if relation == "SAME":
-            return a.index == b.index
-        if relation == "DIFFERENT":
-            return a.index != b.index
-        if relation == "DIFFERENT_FCR":
-            return a.fcr != b.fcr
-        return a.core_type.model != b.core_type.model           # DIVERSE
-
     placed: dict[str, Slot] = {}
 
     def search(i: int) -> bool:
@@ -300,7 +306,8 @@ def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
             if sig in tried:
                 continue
             tried.add(sig)
-            if all(compatible(s, placed[y], rel) if x == role else compatible(placed[x], s, rel)
+            if all(relation_holds(rel, s, placed[y]) if x == role
+                   else relation_holds(rel, placed[x], s)
                    for x, y, rel in pairs
                    if (x == role and y in placed) or (y == role and x in placed)):
                 placed[role] = s

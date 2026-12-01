@@ -40,6 +40,12 @@ Contents
 - [Evaluation](#evaluation)
   - [Static evaluation](#static-evaluation)
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
+- [Genome and decoder](#genome-and-decoder)
+  - [Genome](#genome)
+  - [Placement](#placement)
+  - [Interchangeable core slots](#interchangeable-core-slots)
+  - [Violations of the decoder](#violations-of-the-decoder)
+  - [Provisioning, platform and static orders](#provisioning-platform-and-static-orders)
 - [Search](#search)
 - [Independent checker](#independent-checker)
 - [Reuse from SafeDSE](#reuse-from-safedse)
@@ -198,7 +204,7 @@ described in a platform file is not modelled yet.
 
 ### SDF to HSDF unfolding
 
-*Implemented* (`evaluate/hsdf.py`, ported from SafeDSE). A channel with
+*Implemented* (`model/hsdf.py`, ported from SafeDSE). A channel with
 production rate `p`, consumption rate `c` and `d` initial tokens carries
 `T = q[src]·p` tokens per iteration. Token `k` is produced by copy `⌊k/p⌋` of
 its source and consumed by copy `⌊((k+d) mod T)/c⌋` of its destination, and the
@@ -427,7 +433,8 @@ DeSyDe platform, which has no such attribute), and the memory of a core type
 whose modes carry different values (DeSyDe puts it on the modes) is the
 largest of them. A core model that appears twice must be declared identically.
 The symmetry classes of slots that SafeDSE computes for its constraint model
-are not carried over; the genome of the search does not use them.
+are not carried over: the decoder offers interchangeable slots as separate
+candidates ([Interchangeable core slots](#interchangeable-core-slots)).
 
 ### WCET table and forbidden bindings
 
@@ -730,8 +737,10 @@ key, or a component's resolved key) on the core type and mode of its slot.
   not fire, a slot or mode that does not exist, a binding that the WCET table
   forbids, a SIL above the core type's ceiling or below a node's
   requirement, partitioning that the core type does not offer, promotion that
-  the safety specification forbids. The decoder guarantees all of these, so
-  such a design is a bug to report, not a candidate to rank. A constraint
+  the safety specification forbids. The decoder guarantees all of these
+  unless it reports a violation of its own
+  ([Violations of the decoder](#violations-of-the-decoder)), so such a design
+  is otherwise a bug to report, not a candidate to rank. A constraint
   that a well-formed design may break is a violation, with the amount by
   which the bound is exceeded: a period above the application's bound, or a
   core whose nodes need more memory than its type has. Constrained dominance
@@ -793,7 +802,9 @@ provisioned SIL; on a partitioned core at its own required SIL, the cheapest
 SIL that partitioning allows. The provisioned SIL must lie between the
 highest SIL required on the core and the core type's ceiling.
 
-`provision` makes the choice that the decoder takes per core. The provisioned
+`provision` (`decode/provision.py`) makes the choice that the decoder takes
+per core ([Provisioning, platform and static orders](#provisioning-platform-and-static-orders)).
+It lives with the decoder because the evaluator only prices a choice. The provisioned
 SIL is the highest SIL required on the core, because a higher one only adds
 cost. When the core hosts nodes of different SILs, it is partitioned if its
 type offers partitioning and partitioning costs less than promoting the
@@ -810,27 +821,172 @@ implemented SIL, so that its solver cannot raise it for nothing.)
 
 ---
 
+## Genome and decoder
+
+*Implemented* (`decode/`). The search varies a genome of fixed length; the
+decoder turns every genome within bounds into a `Design` in which placement
+relations, SIL limits, WCET entries and deadlock-free static orders hold by
+construction, as far as the rules can be kept; when they cannot, it reports
+what it broke ([Violations of the decoder](#violations-of-the-decoder)). Modulo
+repair is not used: it reassigns actors arbitrarily and destroys what
+crossover inherited.
+
+### Genome
+
+| Block | Genes | Decoding |
+|---|---|---|
+| `pattern` | one per actor with more than one admissible pattern | the actor's pattern, from the admissible ones in catalogue order |
+| `binding` | one per node of the unfolded superposed graph: every firing copy of every actor and every component slot, active or not | the node's core slot, from the candidates the decoder offers when it places the node ([Placement](#placement)) |
+| `priority` | one per node, in the same order | the rank of the node in list scheduling: the lower key goes first |
+| `mode` | one per core slot whose type has more than one operating mode | the mode of that slot |
+
+- **Random keys.** Every gene is a real number in [0, 1]. A gene `k` that
+  picks from a list of `n` entries takes entry `⌊k·n⌋`, and the last one for
+  `k = 1` (`key_index`). The list a binding gene picks from depends on the
+  nodes placed before it, so its length changes from genome to genome. An
+  integer gene over a fixed range would then need modulo, which is ruled
+  out, or scaling, which is this rule with fewer values. A key keeps its
+  relative position when its list grows or shrinks by an entry. The genome
+  is one real vector, so pymoo's real-valued operators apply unchanged, and
+  the bounds are 0 and 1 for every gene (`Layout.lower`, `Layout.upper`).
+- **Genes only where there is a choice.** An actor with a single admissible
+  pattern and a core type with a single mode get no gene: such a gene could
+  take only one value and would only absorb mutations. Binding and priority
+  genes exist for every node, including component slots of patterns that are
+  not chosen, so that the length is fixed; the genes of nodes that do not
+  fire are not read.
+- **Layout.** The blocks follow each other in the order of the table
+  (`Layout.blocks`), and every gene has a name (`pattern[c_rasta.frontEnd]`,
+  `binding[c_rasta.frontEnd_c0]`, `priority[...]`, `mode[12]`) for result files.
+
+### Placement
+
+The firing nodes are placed one at a time, in a fixed order: applications in
+problem order, actors in the order of the application file, and for each
+firing copy `k` of an actor, its copy `k` followed by copy `k` of each of its
+component slots. The nodes of one actor copy form a *group*. Placement
+relations hold between copy `k` of related nodes
+([Guarded superposition](#guarded-superposition)), so every relation joins two
+nodes of one group, and related nodes are placed one after the other. The
+order is fixed rather than taken from the priority genes, so that changing
+the schedule does not change the binding.
+
+The *candidates* of a node are the core slots, in slot order, that meet all
+of the following:
+
+- the slot's core type can be certified to the SIL the node's actor requires;
+- the WCET table has an entry for the node's key on the slot's core type in
+  the slot's mode (the mode gene of the slot decides the mode before any node
+  is placed);
+- the placement relations with the partners placed before hold;
+- when the safety specification forbids promotion, the slot hosts only nodes
+  of the node's SIL or its type offers partitioning.
+
+**Lookahead.** A candidate is kept only if the later members of the node's
+group can still be placed after it (a depth-first search over the slots, for
+at most the few members of one pattern). Without it, the owner of
+`same_cpu_doer_checker` could take a core on which its checker, which must
+share that core, has no WCET entry, and the checker would be left with no
+candidate. If no candidate lets the group be completed, the lookahead is not
+applied, and the member that cannot be placed is reported
+([Violations of the decoder](#violations-of-the-decoder)). The relations
+inside a group are the only ones, so with promotion allowed the lookahead
+guarantees that every node has a candidate whenever the pattern can be
+placed at all with the decoded modes.
+
+### Interchangeable core slots
+
+The cores of one type on identical cards (the six `cortexR` cores of three
+R-cards) are interchangeable: two designs that differ only by a renumbering of
+them have the same cost and period. The decoder nevertheless offers every
+admissible slot as a separate candidate. Offering one representative per
+class of interchangeable free slots would shorten the candidate lists and
+open cards in index order, but it makes the candidates of a node depend on
+which slots and cards every node placed before it used. A change of one
+binding gene then reassigns nodes of other actors as well. Without merging,
+the candidates of a node depend only on the nodes of its own group (with
+promotion allowed), so changing one binding gene moves no node outside that
+group, which `tests/test_decoder.py` checks. A preliminary comparison of
+both variants, with a simple evolutionary algorithm on total cost, found
+SafeDSE's optima more often without merging. Equivalent designs remain
+distinct genotypes; the search can recognise them by their figures.
+
+### Violations of the decoder
+
+When a node has no candidate, the decoder relaxes its rules in two steps and
+binds the node anyway, so that every genome within bounds still gives a
+design:
+
+1. the placement relations and the promotion rule are dropped: the
+   candidates are the slots whose type can be certified to the node's SIL and
+   whose mode has a WCET entry for it;
+2. if there are none, the WCET entry may be in another mode of the slot's
+   type than the decoded one.
+
+The SIL ceiling of a core type is never relaxed. Every node can be bound to
+some slot that meets it, which the decoder checks when it is built, together
+with the absence of dependency cycles without initial tokens; a problem that
+fails either check is an input error. The broken rules are reported as
+`Violation`s of the node: `placement` (amount: the number of relations
+broken), `promotion` and `wcet` (amount 1). A design with violations is
+infeasible: the search ranks it by its violations and does not evaluate it,
+since the evaluator rejects a binding without WCET entry or a forbidden
+promotion. Random genomes on the problems in `data/` gave no violation; the
+tests produce each kind on small problems built for the purpose.
+
+### Provisioning, platform and static orders
+
+- **Provisioning.** Each used core is provisioned by `provision`: the highest
+  SIL required on it, partitioned if that is cheaper than promoting the
+  lower-SIL nodes ([Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)).
+  SIL promotion and partitioning therefore get no genes. A core on which a
+  `promotion` violation put mixed SILs is provisioned with promotion.
+- **Platform.** The cores to buy are the used slots, the cards those that
+  hold them; nothing in the genome allocates hardware that the binding does
+  not use.
+- **Static orders by list scheduling.** The dependencies are the edges
+  without initial tokens of the unfolded active graph. They are taken from
+  the unfolded superposed graph, an edge kept when its channel's guard holds;
+  this equals unfolding the active graph, because unfolding treats each
+  channel on its own and a component fires as often as its owner, which a
+  test checks. Of the nodes whose predecessors are scheduled, the one with
+  the lowest priority key, then the lowest position in the layout, comes
+  next. The order of a core is this order restricted to the core. The
+  orders cannot deadlock, because they all follow one topological order of
+  the dependencies. Every set of orders that does not deadlock is reachable:
+  its dependencies and order edges have a topological order, and priorities
+  that increase along it reproduce it.
+- **Determinism.** Decoding iterates over lists and insertion-ordered
+  dictionaries only, never over sets, so the same genome gives the same
+  design in every process (a test decodes in processes with different hash
+  seeds).
+
+The exit test decodes 10,000 random genomes on each of three instances
+(SafeDSE's f_both3, f_random_hw and v_nvp: RASTA under both fault classes on
+three core types, under random hardware faults, and with the explicit-voter
+catalogue on four core types). Every genome decodes twice to the same
+design, and the independent checker accepts every design. Further tests
+recompute every binding and every static order from the genome with code of
+their own, check the evaluator on decoded designs of seven problems, and
+check that each core takes the cheaper of promotion and partitioning.
+
+---
+
 ## Search
 
 *Planned.*
 
-- **Fixed-length genome** (see [architecture.md](architecture.md#genome)).
+- **Fixed-length genome and decoder** ([Genome and decoder](#genome-and-decoder)).
   Patterns do not change the topology at run time: every candidate component
   is instantiated once in a superposed graph and activated by the pattern
-  gene ([Guarded superposition](#guarded-superposition)). A fixed-length
-  genome then suffices.
-- **Decoder for structural constraints.** Placement relations, SIL limits,
-  core compatibility and valid static orders hold by construction: a binding
-  gene indexes the cores that are still admissible, and list scheduling by
-  priority yields an order that cannot deadlock. An empty candidate list
-  counts as a violation. Modulo repair is not used: it reassigns actors
-  arbitrarily and destroys what crossover inherited.
+  gene ([Guarded superposition](#guarded-superposition)).
 - **Objectives**: total cost and the worst period over the applications
   ([Static evaluation](#static-evaluation)); the risk figure joins them with
   pattern modes.
 - **Constrained dominance for timing constraints.** Throughput per mode,
-  takeover latency and memory become violations; a feasible design dominates
-  an infeasible one, and among infeasible designs the smaller violation wins.
+  takeover latency and memory become violations, as do the decoder's
+  violations; a feasible design dominates an infeasible one, and among
+  infeasible designs the smaller violation wins.
 - **The platform follows from the binding.** A core is bought if something is
   bound to it, which removes allocation genes that disagree with the binding.
 - **Core modes are genes** when a core type has more than one operating mode,
@@ -1003,3 +1159,9 @@ reason as above.
 - The checker handles static designs only. For a self-loop on an owner with
   an explicit voter, the superposition and the documented rule differ
   ([Independent checker](#independent-checker)).
+- The decoder offers interchangeable core slots separately, so equivalent
+  designs are distinct genotypes
+  ([Interchangeable core slots](#interchangeable-core-slots)). Its lookahead
+  stays within one actor copy; a node whose candidates are removed by the
+  nodes of other actors (forbidden promotion, modes without WCET entries) is
+  bound against a rule and reported as a violation.

@@ -20,12 +20,12 @@ import pytest
 
 from randmodels import to_plain
 from safesadf.check import maxplus as mp
+from safesadf.decode.provision import provision
 from safesadf.design import CoreConfig, Design, PatternChoice
 from safesadf.evaluate.bag import merge
-from safesadf.evaluate.cost import (Costs, DesignMismatch, NodeDemand, development_cost,
-                                    provision)
+from safesadf.evaluate.cost import Costs, DesignMismatch, NodeDemand, development_cost
 from safesadf.evaluate.evaluator import Evaluator, Violation
-from safesadf.evaluate.hsdf import unfold
+from safesadf.model.hsdf import unfold
 from safesadf.model.constraints import DesignConstraints
 from safesadf.model.cost import CostModel, CostProfile
 from safesadf.model.platform import CoreType, Fcr, FcrTemplate, Mode, Platform, Slot

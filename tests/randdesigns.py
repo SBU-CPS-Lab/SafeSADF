@@ -8,7 +8,7 @@ Each firing node goes to a random core slot of a random pool, where:
   when the slot is first used;
 * the placement relations with the partners already bound hold, copy by copy.
 
-Each core is provisioned by :func:`safesadf.evaluate.cost.provision`. The
+Each core is provisioned by :func:`safesadf.decode.provision.provision`. The
 static orders are subsequences of one random topological order of the
 dependencies without tokens, so they cannot deadlock.
 
@@ -21,9 +21,10 @@ import random
 
 from randmodels import random_order, to_plain
 from safesadf.check import maxplus as mp
+from safesadf.decode.provision import provision
 from safesadf.design import Design, PatternChoice
-from safesadf.evaluate.cost import DesignMismatch, NodeDemand, provision
-from safesadf.evaluate.hsdf import unfold
+from safesadf.evaluate.cost import DesignMismatch, NodeDemand
+from safesadf.model.hsdf import unfold
 from safesadf.model.platform import Slot
 from safesadf.model.problem import Problem
 from safesadf.patterns.superpose import Superposition, superpose

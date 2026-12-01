@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from safesadf.evaluate.hsdf import check_unfolding, node_name, unfold
+from safesadf.model.hsdf import check_unfolding, node_name, unfold
 from safesadf.model import (InputError, Problem, SafetySpec, SdfActor, SdfChannel, SdfGraph,
                             WcetTable, load_catalogue, load_problem, parse_platform, parse_safety,
                             parse_sdf, parse_wcet)

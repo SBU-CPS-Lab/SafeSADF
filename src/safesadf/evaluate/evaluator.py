@@ -27,12 +27,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from safesadf.design import DEFAULT_VARIANT, Design, split_node
+from safesadf.design import DEFAULT_VARIANT, Design, DesignMismatch, Violation, split_node
 from safesadf.evaluate.backend import AnalysisBackend
 from safesadf.evaluate.bag import HsdfScenario, build, merge, qualify
-from safesadf.evaluate.cost import Costs, DesignMismatch, NodeDemand, check_core, costs
-from safesadf.evaluate.hsdf import HsdfGraph, unfold
+from safesadf.evaluate.cost import Costs, NodeDemand, check_core, costs
 from safesadf.model.fsmsadf import FsmSadf
+from safesadf.model.hsdf import HsdfGraph, unfold
 from safesadf.model.problem import Problem
 from safesadf.patterns.superpose import Superposition, superpose
 
@@ -61,16 +61,6 @@ class Timing:
     def guaranteed_period(self) -> float:
         """Long-run time per iteration in the worst allowed scenario sequence."""
         return 1.0 / self.throughput
-
-
-@dataclass(frozen=True)
-class Violation:
-    """A constraint the design breaks: ``kind`` is ``period`` (``subject`` is
-    an application) or ``memory`` (``subject`` is ``slot <n>``); ``amount``
-    is by how much the bound is exceeded."""
-    kind: str
-    subject: str
-    amount: float
 
 
 @dataclass(frozen=True)

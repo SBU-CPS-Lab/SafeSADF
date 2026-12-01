@@ -16,7 +16,7 @@ import pytest
 
 from safesadf.evaluate.bag import (AppChannel, HsdfScenario, MappedScenario, build,
                                    core_token, token_names)
-from safesadf.evaluate.hsdf import HsdfEdge, HsdfGraph, HsdfNode, check_unfolding, unfold
+from safesadf.model.hsdf import HsdfEdge, HsdfGraph, HsdfNode, check_unfolding, unfold
 from safesadf.model.errors import InputError
 from safesadf.model.fsmsadf import ModelError
 from safesadf.model.sdf import SdfActor, SdfChannel, SdfGraph, parse_sdf

@@ -26,6 +26,10 @@ structure of a design. Whether it fits a problem (actors, slots, modes, SILs,
 placement relations) is checked by the decoder and by the independent
 checker, which reads the JSON with its own parser.
 
+Two types that the decoder and the evaluator share live here as well:
+:class:`DesignMismatch`, raised for a design that does not fit its problem,
+and :class:`Violation`, a constraint that a design breaks.
+
 This module imports nothing from the rest of the package.
 """
 from __future__ import annotations
@@ -49,6 +53,27 @@ _OPTIONAL_TOP_KEYS = ("problem",)
 
 class DesignError(ValueError):
     """A design, or a design file, that breaks a structural rule."""
+
+
+class DesignMismatch(ValueError):
+    """A design that does not fit the problem it is decoded for or evaluated
+    against: a slot or mode that does not exist, a forbidden binding, a SIL
+    the core cannot carry. Such a design is malformed, not merely infeasible."""
+
+
+@dataclass(frozen=True)
+class Violation:
+    """A constraint a design breaks, and by how much.
+
+    The evaluator reports ``period`` (``subject`` is an application) and
+    ``memory`` (``subject`` is ``slot <n>``), with the amount by which the
+    bound is exceeded. The decoder reports ``placement``, ``promotion`` and
+    ``wcet`` (``subject`` is a node) when it had to bind a node against one of
+    its rules (docs/design.md#violations-of-the-decoder).
+    """
+    kind: str
+    subject: str
+    amount: float
 
 
 def split_node(name: str) -> tuple[str, str]:

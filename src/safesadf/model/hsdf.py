@@ -24,8 +24,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from safesadf.model.errors import InputError
-from safesadf.model.sdf import SdfGraph
+from .errors import InputError
+from .sdf import SdfGraph
 
 
 @dataclass(frozen=True)

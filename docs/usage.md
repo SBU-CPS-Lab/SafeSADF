@@ -53,7 +53,13 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_catalogue.py tests/test_superpose.py   # pattern catalogue; superposition
 .venv/bin/pytest tests/test_static_optima.py tests/test_cost.py     # static evaluation; cost terms
 .venv/bin/pytest tests/test_check.py         # independent checker
+.venv/bin/pytest tests/test_decoder.py       # genome layout and decoder (about 2 minutes)
+SAFESADF_DECODER_GENOMES=500 .venv/bin/pytest tests/test_decoder.py   # fewer random genomes
 ```
+
+`tests/test_decoder.py` decodes 10,000 random genomes per instance and checks
+each design with the independent checker; `SAFESADF_DECODER_GENOMES` sets a
+smaller count for routine runs.
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
 
@@ -120,7 +126,7 @@ and ordered on its own.
 
 ```python
 from safesadf.model.sdf import parse_sdf
-from safesadf.evaluate.hsdf import unfold
+from safesadf.model.hsdf import unfold
 from safesadf.evaluate.bag import HsdfScenario, build
 from safesadf.evaluate.evaluator import Evaluator
 
@@ -241,9 +247,39 @@ e.violations        # (): no period bound broken, every core's memory suffices
 
 A design that does not fit its problem (a node bound where the WCET table has
 no entry, a SIL below a node's requirement, ...) raises `DesignMismatch`.
-`safesadf.evaluate.cost.provision` gives the provisioning of a core, its SIL
+`safesadf.decode.provision` gives the provisioning of a core, its SIL
 and whether partitioning is cheaper than promotion
 ([design.md](design.md#cost-terms-and-sil-provisioning)).
+
+### Decoding a genome
+
+A `Decoder` turns genomes, vectors of random keys in [0, 1], into designs
+([design.md](design.md#genome-and-decoder)). Build it once per problem; it
+superposes the catalogue and lays out the genome.
+
+```python
+import random
+from safesadf.decode import Decoder
+from safesadf.evaluate.evaluator import Evaluator
+from safesadf.model import load_problem
+
+problem = load_problem("data/problems/rasta_fm_both3.yaml")
+decoder = Decoder(problem)
+layout = decoder.layout
+layout.size                   # 64: 6 pattern, 18 binding, 18 priority and 22 mode genes
+layout.blocks["binding"]      # slice(6, 24, None)
+layout.names[6]               # 'binding[c_rasta.frontEnd]'
+rng = random.Random(1)
+decoded = decoder.decode([rng.random() for _ in range(layout.size)])
+decoded.violations            # (): every rule of the decoder holds
+decoded.design.cores[2]       # CoreConfig(mode='eco', sil=3, partitioned=False)
+decoded.design.save("design.json")       # can be checked with python -m safesadf.check
+Evaluator().evaluate(problem, decoded.design, decoder.superposition).objectives
+                              # (4506, 764.0003...): total cost, worst period
+```
+
+`decode` raises `ValueError` for a genome of the wrong length or with a gene
+outside [0, 1]. `layout.lower` and `layout.upper` are the bounds for pymoo.
 
 ### Checking a design
 
