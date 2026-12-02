@@ -19,13 +19,14 @@ from .cost import CostModel, CostProfile, parse_cost_model
 from .errors import InputError
 from .platform import Platform, parse_platform
 from .problem import Problem, load_problem
-from .safety import SafetySpec, parse_safety
+from .safety import RiskSpec, SafetySpec, parse_safety
 from .sdf import SdfActor, SdfChannel, SdfGraph, parse_sdf
 from .wcet import WcetTable, parse_wcet
 
 __all__ = [
     "Catalogue", "CostModel", "CostProfile", "DesignConstraints", "InputError", "LocalMode",
-    "Pattern", "PatternTemplate", "Platform", "Problem", "Reaction", "RoleState", "SafetySpec",
+    "Pattern", "PatternTemplate", "Platform", "Problem", "Reaction", "RiskSpec", "RoleState",
+    "SafetySpec",
     "SdfActor", "SdfChannel", "SdfGraph", "Variant", "WcetTable",
     "load_catalogue", "load_problem",
     "parse_constraints", "parse_cost_model", "parse_platform", "parse_safety", "parse_sdf",

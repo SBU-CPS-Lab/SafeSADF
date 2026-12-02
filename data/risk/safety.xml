@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- P needs a pattern; Src and K do not. A fault takes one card. The SILs are
+     illustrative.
+
+     <risk>: the parameters of the risk figure (docs/inputs.md#risk-parameters).
+     Illustrative, taken from the parameter columns of IEC 61508-6:2010,
+     Tables B.10 to B.13: diagnostic coverage 90 %, beta 2 % and beta_D 1 %,
+     mean time to restoration 8 h, proof-test interval one year (8760 h); the
+     mission time is ten years. -->
+<safety fault_model="random_hw" fault_unit="fcr">
+  <default sil="0"/>
+  <actor name="P" sil="2"/>
+  <risk coverage="0.9" beta="0.02" beta_detected="0.01" mission_time="87600"
+        repair_time="8" proof_test_interval="8760"/>
+</safety>

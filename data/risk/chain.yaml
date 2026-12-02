@@ -1,0 +1,9 @@
+# The reference chain Src -> P -> K of the pattern library (docs/patterns.md)
+# on cards with failure rates, for the risk figure (docs/design.md#risk-figure).
+# Every value of this directory is illustrative.
+applications: [../library/chain.sdf.xml]
+platform: platform.xml
+wcet: WCETs.xml
+constraints: desConst.xml
+safety: safety.xml
+patterns: ../patterns_modes.yaml

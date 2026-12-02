@@ -1,13 +1,14 @@
 """The safety specification: required SIL per actor, fault model, cost profile,
-and the fault hypothesis of pattern modes: the unit of a single fault and the
-reaction to the loss of an actor.
+the fault hypothesis of pattern modes (the unit of a single fault and the
+reaction to the loss of an actor), and the parameters of the risk figure.
 
 Derived from SafeDSE (``load_safety`` in ``tools/build_dzn.py``, BSD-3-Clause,
 see NOTICE). The parser reads the file alone; the actors it names are checked
 against the application graphs by :class:`~safesadf.model.problem.Problem`.
-The fault unit and the loss reactions are SafeSADF's additions
-(docs/inputs.md#safety-specification); SafeDSE's files do not state them and
-get the defaults.
+The fault unit, the loss reactions and the ``<risk>`` element are SafeSADF's
+additions (docs/inputs.md#fault-units-loss-reactions-and-per-mode-bounds,
+docs/inputs.md#risk-parameters); SafeDSE's files do not state them and get
+the defaults (no ``<risk>``: the risk figure cannot be computed).
 """
 from __future__ import annotations
 
@@ -31,14 +32,48 @@ LOSS_REACTIONS = ("fail_safe", "drop")
 
 
 @dataclass(frozen=True)
+class RiskSpec:
+    """The parameters of the risk figure (docs/design.md#risk-figure).
+
+    ``coverage`` is the probability that a failure of a fault unit is
+    detected (IEC 61508's diagnostic coverage, the same for every unit);
+    ``beta`` and ``beta_detected`` are the common-cause factors of the
+    undetected and the detected failures of identical channels;
+    ``mission_time`` is the period over which the figure is computed, in
+    hours. ``repair_time`` (the mean time to restoration of a detected
+    failure) and ``proof_test_interval`` are in hours; ``None`` means no
+    repair and no proof test."""
+    coverage: float
+    beta: float
+    mission_time: float
+    beta_detected: float | None = None
+    repair_time: float | None = None
+    proof_test_interval: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.beta_detected is None:
+            object.__setattr__(self, "beta_detected", self.beta)
+        for name in ("coverage", "beta", "beta_detected"):
+            value = getattr(self, name)
+            if not 0 <= value <= 1:
+                raise InputError(f"{name}={value} must lie between 0 and 1")
+        for name in ("mission_time", "repair_time", "proof_test_interval"):
+            value = getattr(self, name)
+            if value is not None and not 0 < value < float("inf"):
+                raise InputError(f"{name}={value} must be a positive number of hours")
+
+
+@dataclass(frozen=True)
 class SafetySpec:
     """``sil`` holds the actors that the file names, ``default_sil`` applies to
     every other actor. ``cost_profile`` is ``None`` when the file names none:
     the cost model's default profile applies. ``fault_unit`` is one of
     :data:`FAULT_UNITS`; ``loss`` holds the loss reactions that the file
-    names, ``default_loss`` applies to every other actor. Without a file,
-    every actor has SIL 0, the fault model is ``random_hw``, SIL promotion is
-    allowed, the fault unit is ``fcr`` and every loss reaction ``fail_safe``."""
+    names, ``default_loss`` applies to every other actor. ``risk`` holds the
+    parameters of the risk figure, ``None`` when the file states none.
+    Without a file, every actor has SIL 0, the fault model is ``random_hw``,
+    SIL promotion is allowed, the fault unit is ``fcr``, every loss reaction
+    ``fail_safe``, and there are no risk parameters."""
     fault_model: str = "random_hw"
     cost_profile: str | None = None
     allow_promotion: bool = True
@@ -47,6 +82,7 @@ class SafetySpec:
     fault_unit: str = "fcr"
     default_loss: str = "fail_safe"
     loss: Mapping[str, str] = field(default_factory=dict)
+    risk: RiskSpec | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sil", MappingProxyType(dict(self.sil)))
@@ -104,4 +140,33 @@ def parse_safety(path: str | Path) -> SafetySpec:
             loss[name] = reaction
     return SafetySpec(fault_model, root.get("cost_profile"),
                       r.boolean(root, "allow_promotion", True), default_sil, sil,
-                      fault_unit, default_loss, loss)
+                      fault_unit, default_loss, loss, _risk(r))
+
+
+def _risk(r: Reader) -> RiskSpec | None:
+    """The ``<risk>`` element: at most one; ``coverage``, ``beta`` and
+    ``mission_time`` are required, the rest optional."""
+    found = r.root.findall("risk")
+    if not found:
+        return None
+    if len(found) > 1:
+        raise r.error(found[1], "a second <risk> element")
+    el = found[0]
+
+    def hours(attr: str) -> float | None:
+        if attr not in el.attrib:
+            return None
+        value = r.number(el, attr)
+        if value <= 0:
+            raise r.error(el, f"attribute {attr}={el.attrib[attr]!r} must be a positive number "
+                              f"of hours")
+        return value
+
+    mission = hours("mission_time")
+    if mission is None:
+        raise r.error(el, "missing attribute 'mission_time'")
+    beta_detected = (r.number(el, "beta_detected", minimum=0.0, maximum=1.0)
+                     if "beta_detected" in el.attrib else None)
+    return RiskSpec(r.number(el, "coverage", minimum=0.0, maximum=1.0),
+                    r.number(el, "beta", minimum=0.0, maximum=1.0), mission, beta_detected,
+                    hours("repair_time"), hours("proof_test_interval"))

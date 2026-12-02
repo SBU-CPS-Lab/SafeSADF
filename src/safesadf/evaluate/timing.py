@@ -29,7 +29,8 @@ the group's nominal period; ``lost`` is the nominal iteration without the
 application's output, present when the loss destroys the output of the
 iteration in which it happens; ``end`` closes the sequence after the first
 post-fault iteration. It is compared with the application's process safety
-time. The risk figure is not computed here yet.
+time. A takeover whose latency exceeds it leads to the unsafe state of the
+risk figure (:mod:`~safesadf.evaluate.risk`).
 """
 from __future__ import annotations
 
@@ -47,8 +48,8 @@ from safesadf.patterns.modes import (NOMINAL, POST, SINGLE_FAULT, TAKEOVER, Heal
                                      health_model)
 from safesadf.patterns.superpose import Superposition
 
-__all__ = ["GroupTiming", "Latency", "LatencyQuery", "ModeTiming", "latency_queries",
-           "mode_models", "mode_timing"]
+__all__ = ["GroupTiming", "Latency", "LatencyQuery", "ModeTiming", "checked_health",
+           "latency_queries", "mode_models", "mode_timing"]
 
 #: The actor that completes when an application's output of an iteration is
 #: complete, and the scenarios that the latency analysis adds.
@@ -108,13 +109,15 @@ class ModeTiming:
     health scenario, ``violations`` the period bounds that a mode breaks and
     the process safety times that a takeover latency exceeds, ``latencies``
     the takeover latency of every application that runs after the loss of a
-    unit and has an output there.
+    unit and has an output there; ``with_latency`` is false when they were
+    left out.
     """
     health: HealthModel
     groups: tuple[GroupTiming, ...]
     exec_time: Mapping[str, Mapping[str, int]]
     violations: tuple[Violation, ...]
     latencies: tuple[Latency, ...] = ()
+    with_latency: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "groups", tuple(self.groups))
@@ -145,6 +148,14 @@ class ModeTiming:
         """The takeover latency of an application per fault unit whose loss
         it survives with an output."""
         return {x.unit: x.value for x in self.latencies if x.application == app}
+
+    def late(self, app: str) -> frozenset[str]:
+        """The fault units on whose loss the takeover latency of an
+        application exceeds its process safety time (its ``latency``
+        violations)."""
+        subjects = {v.subject for v in self.violations if v.kind == "latency"}
+        return frozenset(x.unit for x in self.latencies
+                         if x.application == app and _late(app, x.unit) in subjects)
 
     @property
     def feasible(self) -> bool:
@@ -215,9 +226,18 @@ def mode_timing(problem: Problem, design: Design, backend: AnalysisBackend | Non
     for x in latencies:
         pst = problem.process_safety_time(x.application)
         if pst is not None and x.value > pst * (1 + backend.rel_tol):
-            violations.append(Violation("latency", f"{x.application} on loss of {x.unit}",
-                                        x.value - pst))
-    return ModeTiming(health, tuple(timings), exec_time, tuple(violations), tuple(latencies))
+            violations.append(Violation("latency", _late(x.application, x.unit), x.value - pst))
+    return ModeTiming(health, tuple(timings), exec_time, tuple(violations), tuple(latencies),
+                      latency)
+
+
+def checked_health(problem: Problem, design: Design, superposition: Superposition | None = None,
+                   hypothesis: str = SINGLE_FAULT) -> HealthModel:
+    """The health model of a design after the checks of :func:`mode_timing`
+    (the design names the composed scenarios, binds exactly the copies that
+    fire in each, and every binding has a WCET entry), without building or
+    analysing the models. Raises :class:`~safesadf.design.DesignMismatch`."""
+    return _checked(problem, design, superposition, hypothesis)[0]
 
 
 def latency_queries(health: HealthModel, group: GroupModel) -> tuple[LatencyQuery, ...]:
@@ -306,9 +326,23 @@ def _latencies(health: HealthModel, group: GroupModel, nominal_period: float,
     return found
 
 
+def _late(app: str, unit: str) -> str:
+    """The subject of the violation of an application's process safety time
+    on the loss of a unit."""
+    return f"{app} on loss of {unit}"
+
+
 def _models(problem: Problem, design: Design, superposition: Superposition | None,
             hypothesis: str
             ) -> tuple[HealthModel, tuple[GroupModel, ...], dict[str, dict[str, int]]]:
+    health, bound, exec_time = _checked(problem, design, superposition, hypothesis)
+    groups = group_models(health.graphs, bound, health.transitions, health.initial)
+    return health, groups, exec_time
+
+
+def _checked(problem: Problem, design: Design, superposition: Superposition | None,
+             hypothesis: str
+             ) -> tuple[HealthModel, list[BoundScenario], dict[str, dict[str, int]]]:
     health = health_model(problem, design, superposition, hypothesis)
     want, have = list(health.names), set(design.scenarios)
     if have != set(want):
@@ -343,5 +377,4 @@ def _models(problem: Problem, design: Design, superposition: Superposition | Non
             times[copy] = t
         exec_time[s.name] = times
         bound.append(BoundScenario(s.name, design.scenarios[s.name], times))
-    groups = group_models(health.graphs, bound, health.transitions, health.initial)
-    return health, groups, exec_time
+    return health, bound, exec_time

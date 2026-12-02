@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Execution times of the reference chain Src -> P -> K for the risk example.
+     Mode `default`: the values of data/library/WCETs.xml for the keys of the
+     duplex standby and of triple modular redundancy. Mode `slow`: twice those
+     values. All values are illustrative. -->
+<WCET_table>
+  <mapping task_type="Src">
+    <wcet processor="default" mode="default" wcet="1"/>
+    <wcet processor="default" mode="slow" wcet="2"/>
+  </mapping>
+  <mapping task_type="K">
+    <wcet processor="default" mode="default" wcet="1"/>
+    <wcet processor="default" mode="slow" wcet="2"/>
+  </mapping>
+  <!-- the protected function; also the replicas and standby channels (key <owner>) -->
+  <mapping task_type="P">
+    <wcet processor="default" mode="default" wcet="10"/>
+    <wcet processor="default" mode="slow" wcet="20"/>
+  </mapping>
+  <!-- duplex standby: detector, warm spare in its idle state, spare in its
+       takeover iteration -->
+  <mapping task_type="detector_P">
+    <wcet processor="default" mode="default" wcet="2"/>
+    <wcet processor="default" mode="slow" wcet="4"/>
+  </mapping>
+  <mapping task_type="standby_P">
+    <wcet processor="default" mode="default" wcet="3"/>
+    <wcet processor="default" mode="slow" wcet="6"/>
+  </mapping>
+  <mapping task_type="takeover_P">
+    <wcet processor="default" mode="default" wcet="25"/>
+    <wcet processor="default" mode="slow" wcet="50"/>
+  </mapping>
+  <!-- triple modular redundancy: the majority voter -->
+  <mapping task_type="voter_P">
+    <wcet processor="default" mode="default" wcet="2"/>
+    <wcet processor="default" mode="slow" wcet="4"/>
+  </mapping>
+</WCET_table>

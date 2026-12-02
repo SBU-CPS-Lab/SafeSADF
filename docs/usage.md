@@ -309,6 +309,48 @@ claims (SIL 3 for TMR and the dual 2-of-2, `systematic_sw` for the recovery
 block). `tests/test_library.py` sets them per pattern and builds each design
 as above.
 
+### Risk figure
+
+`risk` turns the health scenarios into a Markov chain per application and
+gives the average frequency of a dangerous failure over the mission time
+([design.md](design.md#risk-figure)). The failure rates come from the
+platform, the coverage, common-cause factors, mission time, repair time and
+proof-test interval from the safety specification
+([inputs.md](inputs.md#risk-parameters)). A takeover whose latency exceeds
+the process safety time counts as a dangerous failure, so `risk` runs
+`mode_timing` when an application has one, or takes its result. In
+`data/risk/` (illustrative values) the cold duplex's spare has a card of its
+own; its core runs in mode `default` or in the slower mode `slow`:
+
+```python
+from safesadf.design import CoreConfig, Design, PatternChoice
+from safesadf.evaluate.risk import risk
+from safesadf.evaluate.timing import mode_timing
+from safesadf.model import load_problem
+from safesadf.patterns.modes import compose, scenario_orders
+
+problem = load_problem("data/risk/chain.yaml")
+patterns = {"chain.Src": PatternChoice("none"), "chain.K": PatternChoice("none"),
+            "chain.P": PatternChoice("duplex_standby", "cold")}
+base = {0: ["chain.Src", "chain.P_c1", "chain.K"], 1: ["chain.P"], 2: ["chain.P_c0"]}
+health = compose(problem, patterns, {n: s for s, o in base.items() for n in o})
+for spare in ("default", "slow"):
+    cores = {0: CoreConfig("default", 2), 1: CoreConfig("default", 2), 2: CoreConfig(spare, 2)}
+    design = Design(patterns, cores, scenario_orders(health, base), problem=problem.name)
+    timing = mode_timing(problem, design)
+    r = risk(problem, design, timing)
+# default: timing.latency("chain") == {'f1': 43.0001...}, within the PST of 50
+#          r.pfh == 5.37e-07 per hour; r.applications["chain"].chain.states ==
+#          ('nominal', 'post_f1', 'latent_f2', 'safe', 'unsafe')
+# slow:    {'f1': 78.00003...}, timing.late("chain") == {'f1'}
+#          r.pfh == 4.05e-06: the detected loss of P's card now leads to 'unsafe'
+```
+
+`r.applications["chain"]` also gives `unsafe`, the probability of a
+dangerous failure by the mission time, `safe`, and the `chain` itself
+(`chain.rate(a, b)`, `chain.distribution(t)`). A problem without failure
+rates or without `<risk>` raises an `InputError` that names what is missing.
+
 ### Decoding a genome
 
 A `Decoder` turns genomes, vectors of random keys in [0, 1], into designs

@@ -49,8 +49,12 @@ are composed into the health scenarios of a design under the single-fault
 hypothesis (`safesadf.patterns.modes`); the throughput of every mode is
 analysed against per-mode bounds, and the takeover latency of every
 application on the loss of every fault unit against its process safety time
-(`safesadf.evaluate.timing`). Risk, the search over variants and the checker
-for designs with modes are designed (see
+(`safesadf.evaluate.timing`). The risk figure, a Markov chain over the health
+modes with failure rates per fault unit, coverage and common cause, gives
+the average frequency of a dangerous failure; a takeover beyond the process
+safety time counts as one, so the figure depends on the mapping
+(`safesadf.evaluate.risk`). The search over variants and the checker for
+designs with modes are designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 
 ## Quick start

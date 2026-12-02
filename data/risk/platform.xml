@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An input/output card and up to three channel cards of one core each, every
+     card its own fault containment region. The core runs in mode `default` or
+     in the cheaper mode `slow`, which halves its speed.
+
+     failure_rate: dangerous failures per hour of one card, for the risk figure
+     (docs/inputs.md#risk-parameters). Illustrative: values of the lambda_D
+     column of IEC 61508-6:2010, Table B.10 (5E-07 and 5E-06 per hour), not
+     data of real hardware. All other attributes are illustrative too. -->
+<platform name="risk_cards">
+  <fcr_template name="io" max_instances="1" monetary="10" failure_rate="5e-7">
+    <processor model="core" count="1" max_sil="4" mem="1000"
+               partitionable="false" partition_cost="0">
+      <mode name="default" cycle="1" dynPower="10" area="1" monetary="5"/>
+      <mode name="slow" cycle="2" dynPower="4" area="1" monetary="3"/>
+    </processor>
+  </fcr_template>
+  <fcr_template name="channel" max_instances="3" monetary="10" failure_rate="5e-6">
+    <processor model="core" count="1" max_sil="4" mem="1000"
+               partitionable="false" partition_cost="0">
+      <mode name="default" cycle="1" dynPower="10" area="1" monetary="5"/>
+      <mode name="slow" cycle="2" dynPower="4" area="1" monetary="3"/>
+    </processor>
+  </fcr_template>
+</platform>

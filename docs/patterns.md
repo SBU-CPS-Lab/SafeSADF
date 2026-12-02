@@ -179,8 +179,9 @@ alternate runs (Armoush, Sec. 8.6).
   per-execution behaviour, in which the primary runs again in the next
   iteration, has no absorbing mode. Its worst-case timing is the
   `unrestricted` hypothesis, under which the recovery iteration may follow
-  any iteration: on one core the guarantee is then 1/20, not 1/16. Its
-  probabilities belong to the risk figure.
+  any iteration: on one core the guarantee is then 1/20, not 1/16. The risk
+  figure does not model it either: it counts permanent losses of hardware
+  ([design.md](design.md#risk-figure)).
 
 | Variant | one core | cards |
 |---|---|---|

@@ -73,7 +73,7 @@ class Reader:
         return value
 
     def number(self, el: ET.Element, attr: str, default: object = _MISSING,
-               minimum: float | None = None) -> float:
+               minimum: float | None = None, maximum: float | None = None) -> float:
         if attr not in el.attrib:
             if default is _MISSING:
                 raise self.error(el, f"missing attribute {attr!r}")
@@ -83,7 +83,9 @@ class Reader:
             value = float(raw)
         except ValueError:
             raise self.error(el, f"attribute {attr}={raw!r} is not a number") from None
-        self._range(el, attr, raw, value, minimum, None)
+        if value != value or value in (float("inf"), float("-inf")):
+            raise self.error(el, f"attribute {attr}={raw!r} is not a finite number")
+        self._range(el, attr, raw, value, minimum, maximum)
         return value
 
     def boolean(self, el: ET.Element, attr: str, default: bool) -> bool:

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Period bound and process safety time of the chain, illustrative. The cold
+     duplex standby takes over within 43 time units when its spare runs in mode
+     `default` and within 78 in mode `slow`; 50 lies between. -->
+<designConstraints>
+  <constraint app_name="chain" period="40" process_safety_time="50"/>
+</designConstraints>

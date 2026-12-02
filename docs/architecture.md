@@ -67,7 +67,7 @@ here but not written.
 | `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations; the evaluation file | done (static designs) |
 | `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2 | done |
 | `evaluate/timing.py` | per-mode timing of a design with health scenarios: checks against the composition, guaranteed throughput per group, period per mode, takeover latency per application and fault unit, violations of the per-mode bounds and process safety times | done |
-| `evaluate/risk.py` | risk figure | planned |
+| `evaluate/risk.py` | risk figure: a Markov chain per application over the health modes (failure rates per fault unit, coverage, common cause, takeover latency against the process safety time, optional repair and proof tests), PFH over the mission time | done |
 | `search/objectives.py` | metrics that can be objectives, the constraint vector (one entry per kind of violation, normalised), `Outcome`, design digest | done (static designs) |
 | `search/operators.py` | block crossover (actor units, priority and mode genes), block mutation with join, duplicates by decoded design | done |
 | `search/problem.py` | `Worker` (decode and evaluate one genome), `SearchProblem` (the pymoo problem: per-run cache by design digest, process pool) | done |
@@ -147,9 +147,10 @@ Evaluator.models(problem, design, superposition=None) -> (GroupModel(application
 mode_timing(problem, design, backend=None, superposition=None, hypothesis="single_fault",
             latency=True)
     -> ModeTiming(health: HealthModel, groups: (GroupTiming, ...), exec_time, violations,
-                  latencies: (Latency, ...))
+                  latencies: (Latency, ...), with_latency: bool)
 ModeTiming.period(app), .mode_periods(app) -> {scenario: float}, .group(app), .feasible
-ModeTiming.latency(app) -> {unit: float}
+ModeTiming.latency(app) -> {unit: float}; .late(app) -> {unit}    # latency above the PST
+checked_health(problem, design, superposition=None, hypothesis=...) -> HealthModel
 GroupTiming(applications, throughput, period: {scenario: float}).guaranteed_period
 Latency(application, unit, value, reference, nominal, fault, output_lost, sequence)
 mode_models(problem, design, superposition=None, hypothesis=...) -> (GroupModel, ...)
@@ -157,6 +158,17 @@ latency_queries(health, group: GroupModel) -> (LatencyQuery(application, model, 
     {unit: ScenarioSequence}, lost: {unit: bool}), ...)  # model: with OUTPUT "_out", LOST, END
 # violations: Violation("period", app, amount), Violation("mode_period", "<app> in <scenario>", amount),
 #             Violation("latency", "<app> on loss of <unit>", amount)
+
+# evaluate/risk.py (docs/design.md#risk-figure)
+risk(problem, design, timing: ModeTiming | None = None, backend=None, superposition=None)
+    -> Risk(pfh, applications: {app: AppRisk}, mission_time)     # raises InputError
+AppRisk(application, pfh, unsafe, safe, chain: Chain)             # unsafe, safe: at mission time
+risk_chain(problem, health, app, rates: {unit: float}, late=(), params: RiskSpec | None = None)
+    -> Chain(states, rates: {(from, to): float}, initial, tests: {state: state}, test_interval)
+Chain.rate(a, b), .generator(), .distribution(t) -> {state: probability}
+unit_rates(problem, health) -> {unit: float}; ccf_groups(problem, health) -> (frozenset, ...)
+drives_output(problem, health, app.node) -> bool
+# states: nominal, post_<unit>, latent_<unit>, safe, unsafe
 
 # evaluate/cost.py
 Costs(hardware, development, partitioning, patterns, promotion).total
@@ -213,8 +225,11 @@ Problem.required_sil(app, actor), .period_bound(app, mode="nominal"), .loss_reac
         .wcet_key(app, actor), .wcet_of(app, actor, core_type, mode) -> int | None
 SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}, .sinks -> (actor, ...)
 Platform(name, templates, fcrs, slots, core_types, bus)       # slots: one per candidate core
+Platform.template(name) -> FcrTemplate(..., failure_rate); CoreType(..., failure_rate)
 WcetTable.get(task_type, core_type, mode) -> int | None       # None: the binding is forbidden
-SafetySpec, CostModel, CostProfile, DesignConstraints          # see docs/inputs.md
+SafetySpec(..., risk: RiskSpec | None), CostModel, CostProfile, DesignConstraints  # docs/inputs.md
+RiskSpec(coverage, beta, mission_time, beta_detected=beta, repair_time=None,
+         proof_test_interval=None)                            # hours
 
 # model/catalogue.py
 load_catalogue(path) -> Catalogue(patterns, path); Catalogue.ids, .pattern(id)
@@ -245,7 +260,8 @@ compose(problem, patterns: {app.actor: PatternChoice}, binding: {app.copy: slot}
         superposition=None, hypothesis="single_fault") -> HealthModel   # raises DesignMismatch
 health_model(problem, design, superposition=None, hypothesis="single_fault") -> HealthModel
 HealthModel(scenarios, machine: StateMachine, units, hypothesis, graphs: {app: HsdfGraph},
-            copies: {app.node: (app.copy, ...)}, outputs: {app: (app.node, ...)}).names,
+            copies: {app.node: (app.copy, ...)}, outputs: {app: (app.node, ...)},
+            roles: {app.node: NodeRole(actor, pattern, role)}).names,
             .transitions, .initial, .scenario(name), .firing_copies(name) -> {app.copy: wcet key}
 HealthScenario(name, kind: nominal|takeover|post, unit, firing: {app.node: wcet key},
                modes: {app: nominal|takeover|operational|degraded|fail_safe},

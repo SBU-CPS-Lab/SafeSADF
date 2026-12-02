@@ -5,7 +5,7 @@ Input files for tests and examples, in the formats described in
 
 ## Origin
 
-All files except `problems/`, `modes/`, `library/`, `patterns_modes.yaml` and this file are copies of the inputs of
+All files except `problems/`, `modes/`, `library/`, `risk/`, `patterns_modes.yaml` and this file are copies of the inputs of
 [SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
 relative paths, with their comments unchanged. Two consequences:
 
@@ -35,6 +35,14 @@ examples in `examples/`.
 pattern library (docs/patterns.md), with a WCET table that has every key the
 library's records select for `P`. Every number in it is illustrative and says
 so in the file; the times it shares with `modes/WCETs.xml` are the same.
+
+`risk/` is SafeSADF's own: the reference chain on an input/output card and
+up to three channel cards with failure rates, a core mode `slow`, the
+parameters of the risk figure and a process safety time
+(docs/inputs.md#risk-parameters). Every number in it is illustrative and says
+so in the file; the failure rates, coverage, common-cause factors, repair
+time and proof-test interval are values of the parameter columns of
+IEC 61508-6:2010, Tables B.10 to B.13, not data of real hardware.
 
 The benchmark inputs in `rosvall/` and `apps/` (`c_rasta` and `d_jpegEnc1`) are
 derived from DeSyDe (Rosvall and Sander, ACM TODAES 2017); the license notice

@@ -18,6 +18,12 @@ Two dialects are read (docs/inputs.md#platform):
     processor becomes its own single-core FCR: the conservative reading, which
     never asserts an independence that the input did not claim
     (docs/design.md#platform-and-fault-containment).
+
+SafeSADF adds an optional ``failure_rate`` (dangerous failures per hour) to
+``<fcr_template>``, the rate of one card, and to ``<processor>``, the rate of
+one core; the risk figure takes the rate of its fault unit from them
+(docs/design.md#risk-figure). In the flat dialect a processor's rate is also
+the rate of its single-core FCR.
 """
 from __future__ import annotations
 
@@ -46,13 +52,16 @@ class Mode:
 class CoreType:
     """A kind of core. ``max_sil`` is the highest SIL a core of this type can
     be certified to; ``partition_cost`` is the price per core of certified
-    partitioning when the type is ``partitionable``."""
+    partitioning when the type is ``partitionable``. ``failure_rate`` is the
+    rate of dangerous failures of one core per hour, ``None`` when the
+    platform states none."""
     model: str
     modes: tuple[Mode, ...]
     max_sil: int = MAX_SIL
     mem: int = 0
     partitionable: bool = False
     partition_cost: int = 0
+    failure_rate: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "modes", tuple(self.modes))
@@ -66,6 +75,7 @@ class CoreType:
             if m.cycle <= 0:
                 raise InputError(f"core type {self.model!r}: mode {m.name!r} has cycle factor "
                                  f"{m.cycle}, which must be positive")
+        _check_rate(f"core type {self.model!r}", self.failure_rate)
 
     def mode(self, name: str) -> Mode:
         for m in self.modes:
@@ -77,14 +87,18 @@ class CoreType:
 @dataclass(frozen=True)
 class FcrTemplate:
     """A card: up to ``max_instances`` of it may be bought at ``monetary``
-    each; one card holds ``cores`` = ((core type, count), ...)."""
+    each; one card holds ``cores`` = ((core type, count), ...).
+    ``failure_rate`` is the rate of dangerous failures of one card per hour,
+    ``None`` when the platform states none."""
     name: str
     max_instances: int
     monetary: int
     cores: tuple[tuple[CoreType, int], ...]
+    failure_rate: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cores", tuple(self.cores))
+        _check_rate(f"card {self.name!r}", self.failure_rate)
 
 
 @dataclass(frozen=True)
@@ -133,6 +147,12 @@ class Platform:
     def slots_of(self, fcr: int) -> tuple[Slot, ...]:
         return tuple(s for s in self.slots if s.fcr == fcr)
 
+    def template(self, name: str) -> FcrTemplate:
+        for t in self.templates:
+            if t.name == name:
+                return t
+        raise KeyError(f"platform {self.name!r} has no card template {name!r}")
+
 
 def parse_platform(path: str | Path) -> Platform:
     r = Reader(str(path), "platform")
@@ -173,7 +193,8 @@ def _core_type(r: Reader, p: ET.Element, types: dict[str, CoreType]) -> CoreType
             max_sil=r.integer(p, "max_sil", MAX_SIL, minimum=0, maximum=MAX_SIL),
             mem=mem,
             partitionable=r.boolean(p, "partitionable", False),
-            partition_cost=r.integer(p, "partition_cost", 0, minimum=0))
+            partition_cost=r.integer(p, "partition_cost", 0, minimum=0),
+            failure_rate=_rate(r, p))
     except InputError as e:
         raise e.located(r.path, f"<processor model={model!r}>") from None
     known = types.setdefault(model, ct)
@@ -191,7 +212,7 @@ def _read_templates(r: Reader, types: dict[str, CoreType]) -> list[FcrTemplate]:
         if not cores:
             raise r.error(t, "holds no <processor>")
         templates.append(FcrTemplate(r.text(t, "name"), r.integer(t, "max_instances", 1, minimum=1),
-                                     r.integer(t, "monetary", 0, minimum=0), cores))
+                                     r.integer(t, "monetary", 0, minimum=0), cores, _rate(r, t)))
     names = [t.name for t in templates]
     if len(set(names)) != len(names):
         raise InputError("two <fcr_template> elements have the same name")
@@ -237,7 +258,21 @@ def _expand_flat(r: Reader, types: dict[str, CoreType]) -> Platform:
             fcrs.append(fcr)
             slots.append(Slot(len(slots), core_type, fcr.index, 0))
     templates = tuple(
-        FcrTemplate(model, sum(1 for s in slots if s.core_type is ct), 0, ((ct, 1),))
+        FcrTemplate(model, sum(1 for s in slots if s.core_type is ct), 0, ((ct, 1),),
+                    ct.failure_rate)
         for model, ct in types.items())
     return Platform(r.root.get("name", "platform"), templates, tuple(fcrs), tuple(slots),
                     tuple(types.values()), _read_bus(r))
+
+
+def _rate(r: Reader, el: ET.Element) -> float | None:
+    """The optional ``failure_rate`` of an element: dangerous failures per hour."""
+    if "failure_rate" not in el.attrib:
+        return None
+    return r.number(el, "failure_rate", minimum=0.0)
+
+
+def _check_rate(what: str, rate: float | None) -> None:
+    if rate is not None and not (0 <= rate < float("inf")):
+        raise InputError(f"{what}: failure rate {rate} must be a finite number of at least 0 "
+                         f"per hour")

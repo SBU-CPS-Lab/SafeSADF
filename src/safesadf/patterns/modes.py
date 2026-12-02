@@ -32,7 +32,9 @@ for an SDF application has one state.
 
 For the takeover latency (docs/design.md#takeover-latency) the composition
 also records, per unit, the applications whose output in the iteration in
-which the fault occurs is lost, and every application's output nodes.
+which the fault occurs is lost, and every application's output nodes. For the
+risk figure (docs/design.md#risk-figure) it records the actor and the pattern
+role that every node plays.
 """
 from __future__ import annotations
 
@@ -154,6 +156,15 @@ class FaultUnit:
 
 
 @dataclass(frozen=True)
+class NodeRole:
+    """The actor (``app.actor``) whose pattern a node belongs to, the pattern
+    and the role the node plays in it (``owner`` for the actor itself)."""
+    actor: str
+    pattern: str
+    role: str
+
+
+@dataclass(frozen=True)
 class HealthScenario:
     """One health scenario.
 
@@ -189,7 +200,8 @@ class HealthModel:
     node of those graphs (``app.node``) to its firing copies (``app.copy``).
     ``outputs`` maps every application to the nodes that produce its output:
     per sink actor of the application graph, the node of its pattern's
-    ``output_from`` role (the actor itself without a pattern).
+    ``output_from`` role (the actor itself without a pattern). ``roles`` maps
+    every node (``app.node``) to the actor, pattern and role it plays.
     """
     scenarios: tuple[HealthScenario, ...]
     machine: StateMachine
@@ -198,6 +210,7 @@ class HealthModel:
     graphs: Mapping[str, HsdfGraph]
     copies: Mapping[str, tuple[str, ...]]
     outputs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    roles: Mapping[str, NodeRole] = field(default_factory=dict)
     _by_name: Mapping[str, HealthScenario] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -208,6 +221,7 @@ class HealthModel:
             {n: tuple(c) for n, c in self.copies.items()}))
         object.__setattr__(self, "outputs", MappingProxyType(
             {a: tuple(n) for a, n in self.outputs.items()}))
+        object.__setattr__(self, "roles", MappingProxyType(dict(self.roles)))
         object.__setattr__(self, "_by_name",
                            MappingProxyType({s.name: s for s in self.scenarios}))
 
@@ -355,12 +369,16 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
         raise AssertionError("one-state application machines must keep the health names")
 
     outputs: dict[str, list[str]] = {app: [] for app in apps}
+    roles: dict[str, NodeRole] = {}
     for a in actors:
         if a.name in problem.application(a.app).sinks:
             outputs[a.app].append(f"{a.app}.{a.nodes[a.output_role]}")
+        pattern = NO_PATTERN if a.pattern is None else a.pattern.id
+        for role, node in a.nodes.items():
+            roles[f"{a.app}.{node}"] = NodeRole(a.qualified, pattern, role)
     model = HealthModel(tuple(s for s in scenarios if s.name in machine.transitions), machine,
                         units, hypothesis, graphs, copies,
-                        {app: tuple(nodes) for app, nodes in outputs.items()})
+                        {app: tuple(nodes) for app, nodes in outputs.items()}, roles)
     for s in model.scenarios:
         missing = sorted(c for c in model.firing_copies(s.name) if c not in binding)
         if missing:

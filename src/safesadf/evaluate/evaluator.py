@@ -8,8 +8,9 @@ each scenario when that scenario repeats on its own.
 against its problem: the period of every application, the cost terms
 (:mod:`safesadf.evaluate.cost`), the memory of every used core, and the
 constraint violations. Designs with several health scenarios have their
-per-mode timing from :func:`safesadf.evaluate.timing.mode_timing`; takeover
-latency and the risk figure are not computed yet.
+per-mode timing and takeover latency from
+:func:`safesadf.evaluate.timing.mode_timing` and their risk figure from
+:func:`safesadf.evaluate.risk.risk`; the evaluator does not combine them yet.
 
 Applications that share a core are analysed together: the static order of
 the shared core ties their iterations, so they have one common period.

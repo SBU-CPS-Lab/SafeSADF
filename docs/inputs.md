@@ -15,12 +15,12 @@ the result files of a search ([below](#search-results), `safesadf.search`).
 The independent checker reads all of these formats with readers of its own.
 Of the extensions for pattern modes, the `detector`, `variants` and
 `reactions` keys, mode-specific WCET keys, the fault unit, loss reactions,
-per-mode period bounds and the process safety time are implemented
-([below](#fault-units-loss-reactions-and-per-mode-bounds)).
-Failure rates and `type="fsmsadf"` applications are the
-designed format below; their names may still change when they are
-implemented, and this document will then be updated. The checker does not
-read the extensions yet.*
+per-mode period bounds, the process safety time
+([below](#fault-units-loss-reactions-and-per-mode-bounds)), failure rates
+and the parameters of the risk figure ([below](#risk-parameters)) are
+implemented. `type="fsmsadf"` applications are the designed format below;
+their names may still change when they are implemented, and this document
+will then be updated. The checker does not read the extensions yet.*
 
 ## Problem file
 
@@ -284,10 +284,10 @@ and will deadlock; add tokens to one of its edges`.
 | Input | Reused from SafeDSE unchanged | Added for modes |
 |---|---|---|
 | Application | SDF3 `type="sdf"` XML | SDF3 `type="fsmsadf"` XML, for applications with scenarios of their own |
-| Platform | both dialects: FCR templates, and the flat DeSyDe processor list | an optional failure rate per FCR template. The bus is read and not yet used: communication is ideal |
+| Platform | both dialects: FCR templates, and the flat DeSyDe processor list | an optional failure rate per FCR template and per processor ([below](#risk-parameters)). The bus is read and not yet used: communication is ideal |
 | WCET table | format, and the `wcet_type` mechanism for pattern components | keys for mode-specific execution times, for example `takeover_<owner>` and `standby_<owner>` |
 | Design constraints | `period` per application | `degraded_period`, `fail_safe_period`, `process_safety_time` ([below](#fault-units-loss-reactions-and-per-mode-bounds)) |
-| Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | the fault unit and the loss reaction per actor ([below](#fault-units-loss-reactions-and-per-mode-bounds)); planned: coverage and common-cause factor |
+| Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | the fault unit and the loss reaction per actor ([below](#fault-units-loss-reactions-and-per-mode-bounds)); coverage, common-cause factors, mission time, repair time and proof-test interval of the risk figure ([below](#risk-parameters)) |
 | Cost model | `cost_model.xml` with its sourced profiles | none |
 | Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` ([below](#pattern-template-with-modes)); the library of six records with modes in `data/patterns_modes.yaml`, with SafeDSE's `none` ([patterns.md](patterns.md)) |
 | Not reused | latency constraints, tactic table, MiniZinc instances, safety-argument generation | |
@@ -327,6 +327,49 @@ over `<default>`. `period` bounds the nominal and the operational modes.
 A bound of `0` is an error, as for `period`. The process safety time is given
 per application, not per actor, because the latency is measured at the
 application's output.
+
+## Risk parameters
+
+Attributes and an element added to SafeDSE's platform and safety
+specification for the risk figure ([design.md](design.md#risk-figure)).
+Files without them read as before; the risk figure then raises an
+`InputError` that names what is missing. `data/risk/` is an example; its
+values are illustrative.
+
+```xml
+<platform name="cards">
+  <fcr_template name="channel" max_instances="3" monetary="10" failure_rate="5e-6">
+    <processor model="core" count="1" .../>
+  </fcr_template>
+</platform>
+
+<platform>                                     <!-- the flat dialect -->
+  <processor model="cpu" number="4" failure_rate="1e-6"> ... </processor>
+</platform>
+
+<safety fault_model="random_hw" fault_unit="fcr">
+  <default sil="0"/>
+  <risk coverage="0.9" beta="0.02" beta_detected="0.01" mission_time="87600"
+        repair_time="8" proof_test_interval="8760"/>
+</safety>
+```
+
+| Element | Attribute | Meaning | Default |
+|---|---|---|---|
+| `<fcr_template>` | `failure_rate` | dangerous failures of one card per hour; the rate of an `fcr` fault unit | none |
+| `<processor>` | `failure_rate` | dangerous failures of one core per hour; the rate of a `core` fault unit, and in the flat dialect also of the processor's single-core FCR | none |
+| `<risk>` | `coverage` | the probability that a failure of a fault unit is detected, IEC 61508's diagnostic coverage DC; the same for every unit; 0 to 1 | required |
+| `<risk>` | `beta` | the common-cause factor of undetected failures of identical channels; 0 to 1 | required |
+| `<risk>` | `beta_detected` | the common-cause factor of detected failures (IEC's β_D); 0 to 1 | `beta` |
+| `<risk>` | `mission_time` | hours over which the figure is computed; positive | required |
+| `<risk>` | `repair_time` | the mean time to restoration of a detected loss or a safe stop, in hours; positive | no repair |
+| `<risk>` | `proof_test_interval` | hours between proof tests, which find latent failures; positive | no proof test |
+
+A rate is a finite number of at least 0, and a rate of 0 means that the unit
+does not fail. A unit takes the rate of its card's template (`fcr`) or of
+its core type (`core`); fault unit `node` has no rate. Two processors with
+the same `model` must state the same rate, as they must state the same
+modes. At most one `<risk>` element is allowed.
 
 ## Pattern template with modes
 

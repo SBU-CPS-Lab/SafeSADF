@@ -44,6 +44,7 @@ Contents
 - [Evaluation](#evaluation)
   - [Static evaluation](#static-evaluation)
   - [Per-mode timing](#per-mode-timing)
+  - [Risk figure](#risk-figure)
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
   - [Genome](#genome)
@@ -594,8 +595,9 @@ the PST for a correct output.
   its actors: a takeover on a shared core delays the other applications of
   the group. An application that stops, or has no sink firing after the loss
   (a dropped sink), gets none: its service ends and its loss reaction is a
-  question of risk, not of timing. The sequences do not depend on the fault
-  hypothesis, which only adds sequences that recover.
+  question of risk ([Risk figure](#risk-figure)), not of timing. The
+  sequences do not depend on the fault hypothesis, which only adds
+  sequences that recover.
 - **Process safety time.** `process_safety_time` on `<constraint>`, per
   application ([inputs.md](inputs.md#fault-units-loss-reactions-and-per-mode-bounds)),
   since the latency is measured at the application's output. A latency above
@@ -945,9 +947,11 @@ stands; none needed a change to it.
   per-execution reading, in which the primary runs again after a failed
   test, is not absorbing. Its worst-case timing is the `unrestricted`
   hypothesis, in which the recovery iteration may follow any iteration
-  (on the reference chain: 1/20 instead of 1/16). Its probabilities belong to
-  the risk figure. A kind of scenario that recurs within one health mode
-  would be a change of the composition, and nothing else needs it yet.
+  (on the reference chain: 1/20 instead of 1/16). The risk figure does not
+  model it either, because its failures are permanent losses of hardware
+  ([Risk figure](#risk-figure)). A kind of scenario that recurs within one
+  health mode would be a change of the composition, and nothing else needs
+  it yet.
 - **Explicit output roles.** Every pattern that keeps operating after the
   loss of its owner has a role that produces the output: the duplex's
   detector, TMR's voter, the recovery block's acceptance test, the dual
@@ -1258,6 +1262,178 @@ application that shares cores with others it can be pessimistic; the bounds
 are therefore checked per mode. The costs and the memory of a modal design are
 not evaluated yet; they come with the search over variants.
 
+### Risk figure
+
+*Implemented* (`evaluate/risk.py`, `risk`). The risk figure says how often a
+design fails dangerously. It depends on the mapping in two ways. The binding
+decides which nodes one hardware failure takes together (the fault units).
+The binding, the static orders and the core modes decide the takeover
+latency, and a takeover that misses the process safety time counts as a
+dangerous failure.
+
+- **Metric.** IEC 61508's average frequency of a dangerous failure (PFH)
+  over a mission time T: PFH = F(T)/T, where F(T) is the probability that
+  the application has reached its unsafe state by T (IEC 61508-6:2010,
+  B.2.3.2 and B.5.2.2). PFH is the measure of the continuous and
+  high-demand modes and can be compared with the SIL bands of
+  IEC 61508-1. For a fixed T it ranks designs as F(T) does, the probability
+  of unsafe failure that Armoush uses (thesis, Sec. 4.5.2). `AppRisk`
+  reports F(T) as `unsafe` and the probability of the safe state at T as
+  `safe`. A design's figure is the sum over its applications. By the union
+  bound it is an upper bound on the frequency of a dangerous failure of any
+  of them, and close to it when failures are rare.
+- **Time scale.** Hardware fails on a scale of hours; an iteration takes
+  microseconds to milliseconds. At the scale of hours a takeover is
+  instantaneous. The health modes of the composition become states of a
+  continuous-time Markov chain, and the takeover is part of a transition:
+  its latency decides where the transition goes.
+- **States.** There is one chain per application, IEC's reliability Markov
+  graph with absorbing states (B.5.2.2), with at most 3 + 2·|units| states:
+
+  | State | Meaning |
+  |---|---|
+  | `nominal` | every unit works |
+  | `post_<u>` | unit u was lost, the loss was detected, and the application kept its function (operational or degraded service in the composed `post_<u>`) |
+  | `latent_<u>` | unit u failed undetected, and the failure does not reach the output |
+  | `safe` | the application stopped (loss reaction `fail_safe`) or runs in its fail-safe mode |
+  | `unsafe` | a dangerous failure; absorbing |
+
+- **First failure.** A unit u fails at the rate λ_u of the platform. A
+  failure is detected with the probability c (`coverage`).
+  - *Detected* (rate c·λ_u). If the application's latency on u exceeds its
+    process safety time (the violation `latency` of
+    [Per-mode timing](#per-mode-timing)), the chain goes to `unsafe`. This
+    includes an application that loses nothing on u but is delayed by a
+    takeover on a shared core
+    ([Takeover latency](#takeover-latency)), and a switch to the fail-safe
+    mode that comes too late (IEC 61508-6, B.3.1: the safe state must be
+    reached within the process safety time). Otherwise the chain goes to
+    `safe` if the application stops or switches to its fail-safe mode, and
+    to `post_<u>` if it has a node on u. Otherwise nothing changes.
+  - *Undetected* (rate (1 − c)·λ_u), when u holds a node of the
+    application. If such a node fires in nominal operation and drives the
+    output, the chain goes to `unsafe`, because the wrong result reaches the
+    output. Otherwise it goes to `latent_<u>`.
+- **Driving the output.** A node drives the output if it is an actor
+  without a pattern, the role that produces its pattern's output
+  (`output_from`: a detector, a voter or the owner), or the owner of a
+  pattern that does not mask a faulty channel (`failure_mode` other than
+  `masking`). The duplex's detector forwards the primary's result, so an
+  undetected wrong result of the primary passes it; a doer/checker pair
+  fails active. Spares, checkers, outvoted channels and nodes that do not
+  fire are latent. The rule reads `output_from` and `failure_mode`, which
+  the records already state, so the catalogue needs no new field.
+- **Second failure.** From `post_<u>` and `latent_<u>`, a failure of any
+  other unit that holds a node firing in that state goes to `safe` when it
+  is detected and to `unsafe` when it is not. Under the single-fault
+  hypothesis no reaction covers a second loss. This is also the convention
+  of IEC's formulas: only an undetected failure of the remaining channel is
+  dangerous (B.3.3.2.2). It is optimistic where the reaction would switch
+  to a channel with a latent failure. An example is a hot duplex whose
+  spare failed silently, followed by a detected loss of the primary. That
+  case is of second order, about (1 − c)·c·λ²·T²/2.
+- **Common cause.** Common-cause failures follow the β-factor model
+  (IEC 61508-6, Annex D).
+  - *Groups.* For every actor with at least two identical channels (the
+    owner and the roles whose WCET key is `<owner>`), the units that hold
+    them form a group. Groups that share a unit are merged.
+  - *Rates.* Every unit of a group keeps (1 − β)·(1 − c)·λ_u and
+    (1 − β_D)·c·λ_u as its own rates. The group adds an event at
+    β·(1 − c)·λ_max to `unsafe` and at β_D·c·λ_max to `safe`. λ_max is the
+    largest rate of the group's units, IEC's convention for unequal
+    channels.
+  - *Which states.* The event applies in every state in which the group
+    still holds a node of the application that fires. That includes an
+    application that only shares a card with the channels: a conservative
+    reading.
+  - *Not grouped.* Diverse versions (`alternate_<owner>`), checkers,
+    detectors and voters run other programs, so they are not grouped.
+- **Repair and proof tests.** Both are optional.
+  - *Repair.* With `repair_time` (MTTR), `post_<u>` and `safe` return to
+    `nominal` at 1/MTTR.
+  - *Proof tests.* With `proof_test_interval` (T1), every multiple of T1
+    moves each `latent_<u>` to `post_<u>`, or to `safe` if the application
+    does not survive u. This is IEC's multiphase Markov model: a linking
+    matrix at each test (B.5.2.1, Figures B.24 and B.29). IEC's mean repair
+    time after a test is taken equal to MTTR, as in Tables B.10 to B.13.
+    The switch after a proof test is a planned repair, not a takeover under
+    demand, so the process safety time does not apply to it.
+  - *Without either.* The figure is the mission-time unreliability of
+    B.2.3.2.
+- **Computation.** The transient distribution at T is
+  p(0)·(e^{Q·T1}·L)^k·e^{Q·r}, with T = k·T1 + r, the generator Q and the
+  linking matrix L, computed with `scipy.linalg.expm`. The chains are small,
+  so one figure takes milliseconds: the 288 points of one architecture in
+  the test below take 0.2 s.
+- **Inputs.** The rates come from the platform: `failure_rate` per card
+  template for `fcr` units, and per core type for `core` units and for the
+  flat dialect. The parameters come from the `<risk>` element of the safety
+  specification ([inputs.md](inputs.md#risk-parameters)). Fault unit `node`
+  is refused: the loss of one software channel models a systematic fault,
+  which a rate per hour does not describe. A missing rate or a missing
+  `<risk>` is an `InputError` that names the element.
+
+**Validation** (`tests/test_risk.py`).
+
+- *IEC closed forms.* The chain is compared with IEC 61508-6:2010 B.3.3.2.2
+  (1oo2) and B.3.3.2.5 (2oo3), with the channel down time t_CE of
+  B.3.3.2.1.
+  - *The closed forms.* They reproduce all 144 entries of Table B.10 for
+    1oo2 and 2oo3 to the table's two digits.
+  - *The designs.* 2oo3 is the library's triple modular redundancy. 1oo2 is
+    a record defined in the test only: two identical channels and a voter
+    that masks a faulty one (Figure B.6). The library's duplex is not a
+    1oo2 group, because its detector forwards the primary's result.
+  - *The grid.* The grid is that of Tables B.10 to B.13: λ_D from 0.5E-07
+    to 2.5E-05 per hour (six values), DC 0, 60, 90 and 99 %, β 2, 10 and
+    20 % with β_D = β/2, and T1 = 730, 2190, 4380 and 8760 h, with
+    MTTR = 8 h. That makes 288 points per architecture.
+  - *The setting.* The mission time is one proof-test interval. The card
+    with the source, the sink and the voter does not fail, because IEC's
+    group holds only the channels.
+
+  | | 1oo2 | 2oo3 |
+  |---|---|---|
+  | λ_D·T1 ≤ 0.01 (180 points): largest deviation | 0.38 % | 0.96 % |
+  | all 288 points: largest excess over the closed form | 2.8E-07 (relative) | 6.8E-07 |
+  | λ_D = 2.5E-05, T1 = 8760 h: chain below the closed form by | 17.8 % | 29.0 % |
+
+  The closed forms are first-order approximations for rare events, which
+  B.3.1 states for PFH < 1E-05. Where λ_D·T1 is not small they overestimate.
+  The test therefore states two tolerances: 2 % where λ_D·T1 ≤ 0.01, and,
+  everywhere, the closed form as an upper bound. Over ten proof-test
+  intervals the multiphase chain stays within 2 % of the closed form.
+- *Exact forms without repair.* Each agrees within a relative 1E-09:
+  - 1oo1: (1 − c)·(1 − e^{−λT});
+  - TMR: 1 − (3R² − 2R³) with R = e^{−λT} (Armoush, eq. 7.19), of which the
+    fraction 1 − c is dangerous;
+  - a 1oo2 group with common cause: 1 − e^{−βλT}·(1 − (1 − e^{−(1−β)λT})²)
+    (IEC 61508-6, Figure B.31).
+- *The mapping.* The example is the cold duplex standby of `data/risk`,
+  with illustrative rates. With its spare's core in mode `default`, the
+  takeover latency is 43, within the process safety time of 50, and the
+  PFH is 5.37E-07 per hour (ten years, yearly proof tests, 8 h
+  restoration). With the core in mode `slow`, the latency is 78 and the PFH
+  is 4.05E-06. Units, rates and coverage are the same; only the detected
+  loss of the primary's card changes from `post_f1` to `unsafe`.
+
+**Not modelled.**
+
+- *Coverage.* One coverage for every unit, as IEC's DC (B.3.1 assumes equal
+  DC per channel). A checker that raises the coverage of its doer, or a
+  coverage per pattern, is open.
+- *Failures.* Failures are permanent losses of hardware. Per-execution
+  failures (the transient error that a recovery block's acceptance test
+  rejects) and systematic faults are outside the chain.
+- *Dormant spares.* A spare that does not run fails at the full rate of its
+  unit.
+- *Separate chains.* The chains of the applications are separate. The loss
+  of a unit that another application uses changes this application's chain
+  only through the latency, not through its later states.
+- *Use.* The figure is not yet an objective of the search, nor part of the
+  evaluator or the checker. It is not compared with SIL bands. A spurious
+  stop (the cost of `safe`) has no figure.
+
 ### Cost terms and SIL provisioning
 
 *Implemented* (`evaluate/cost.py`). The terms are SafeDSE's, so that costs
@@ -1494,8 +1670,9 @@ non-dominated feasible designs, each re-validated by the independent checker.
 - **Objectives.** Total cost and the worst period over the applications by
   default; any of total, hardware, development and promotion cost, period and
   number of used cores can be chosen (`METRICS`), which covers the metric
-  pairs of SafeDSE's instances. The risk figure joins them with pattern
-  modes.
+  pairs of SafeDSE's instances. The risk figure
+  ([Risk figure](#risk-figure)) exists for designs with health scenarios and
+  joins the objectives when the search handles pattern modes.
 - **Budget in evaluations.** A run stops at the end of the first generation
   that reaches its budget of evaluated genomes. A genome whose design was
   evaluated before in the run counts, although its figures come from the
@@ -1816,8 +1993,14 @@ reason as above.
   slot in every health scenario (no recovery bindings yet), and applications
   have no scenarios of their own (no FSM-SADF input yet)
   ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)). Per-mode
-  timing gives periods, takeover latencies and their violations, not costs,
-  memory or risk ([Per-mode timing](#per-mode-timing)).
+  timing gives periods, takeover latencies and their violations, not costs
+  or memory ([Per-mode timing](#per-mode-timing)).
+- The risk figure has one coverage for every unit. It leaves out
+  per-execution and systematic failures and the dormancy of cold spares. It
+  counts a detected second failure as safe even where the reaction switches
+  to a channel with a latent failure. It is not yet an objective of the
+  search, nor part of the evaluator or the checker
+  ([Risk figure](#risk-figure)).
 - The takeover latency assumes fail-silent failures detected by timeout at
   the WCET, and stops at the first post-fault iteration
   ([Takeover latency](#takeover-latency)).
