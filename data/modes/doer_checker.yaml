@@ -1,0 +1,8 @@
+# The doer/checker chain Src -> Ctl -> K with the pattern templates with modes
+# (docs/design.md#health-scenarios-and-the-fault-hypothesis).
+applications: [doer_checker.sdf.xml]
+platform: platform.xml
+wcet: WCETs.xml
+constraints: desConst.xml
+safety: safety_doer_checker.xml
+patterns: ../patterns_modes.yaml

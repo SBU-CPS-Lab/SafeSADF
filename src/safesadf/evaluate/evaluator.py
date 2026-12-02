@@ -7,8 +7,9 @@ each scenario when that scenario repeats on its own.
 :meth:`Evaluator.evaluate` evaluates a static design (one health scenario)
 against its problem: the period of every application, the cost terms
 (:mod:`safesadf.evaluate.cost`), the memory of every used core, and the
-constraint violations. Takeover latency and the risk figure, and designs with
-several health scenarios, come with the composition of pattern modes.
+constraint violations. Designs with several health scenarios have their
+per-mode timing from :func:`safesadf.evaluate.timing.mode_timing`; takeover
+latency and the risk figure are not computed yet.
 
 Applications that share a core are analysed together: the static order of
 the shared core ties their iterations, so they have one common period.
@@ -29,7 +30,7 @@ from types import MappingProxyType
 
 from safesadf.design import DEFAULT_VARIANT, Design, DesignMismatch, Violation, split_node
 from safesadf.evaluate.backend import AnalysisBackend
-from safesadf.evaluate.bag import HsdfScenario, build, merge, qualify
+from safesadf.evaluate.bag import BoundScenario, GroupModel, core_name, group_models
 from safesadf.evaluate.cost import Costs, NodeDemand, check_core, costs
 from safesadf.model.fsmsadf import FsmSadf
 from safesadf.model.hsdf import HsdfGraph, unfold
@@ -61,19 +62,6 @@ class Timing:
     def guaranteed_period(self) -> float:
         """Long-run time per iteration in the worst allowed scenario sequence."""
         return 1.0 / self.throughput
-
-
-@dataclass(frozen=True)
-class GroupModel:
-    """The binding-aware model of applications that share cores.
-
-    With one application the model uses the names of its unfolded graph;
-    with several, the ``k``-th application's names are qualified by
-    :func:`safesadf.evaluate.bag.qualify`. Core slot ``s`` is the core
-    ``core_name(s)``.
-    """
-    applications: tuple[str, ...]
-    model: FsmSadf
 
 
 @dataclass(frozen=True)
@@ -138,11 +126,6 @@ class Evaluation:
     def save(self, path: str | Path) -> None:
         """Write the evaluation file."""
         Path(path).write_text(self.to_json())
-
-
-def core_name(slot: int) -> str:
-    """The core of slot ``slot`` in the scenario graphs."""
-    return f"c{slot}"
 
 
 @dataclass(frozen=True)
@@ -237,8 +220,9 @@ class Evaluator:
                  superposition: Superposition | None) -> _Static:
         if len(design.scenarios) != 1:
             raise DesignMismatch(f"the design has health scenarios {sorted(design.scenarios)}; "
-                                 f"only static designs (one health scenario) can be evaluated "
-                                 f"until pattern modes are composed")
+                                 f"only static designs (one health scenario) are evaluated "
+                                 f"here; safesadf.evaluate.timing.mode_timing gives the "
+                                 f"per-mode timing of the others")
         (scenario,) = design.scenarios
         apps = [g.name for g in problem.applications]
 
@@ -312,45 +296,5 @@ class Evaluator:
         return _Static(scenario, graphs, exec_time, tuple(demands), state, patterns)
 
     def _models(self, problem: Problem, design: Design, st: _Static) -> tuple[GroupModel, ...]:
-        orders = design.scenarios[st.scenario]
-        # applications that share a slot belong to one group (union-find)
-        parent = {a: a for a in st.graphs}
-
-        def find(a: str) -> str:
-            while parent[a] != a:
-                parent[a] = parent[parent[a]]
-                a = parent[a]
-            return a
-
-        for order in orders.values():
-            apps = sorted({split_node(n)[0] for n in order})
-            for other in apps[1:]:
-                parent[find(other)] = find(apps[0])
-        members: dict[str, list[str]] = {}
-        for app in st.graphs:                       # problem order
-            members.setdefault(find(app), []).append(app)
-
-        out = []
-        for i, apps in enumerate(members.values()):
-            if len(apps) == 1:
-                graph = st.graphs[apps[0]]
-
-                def local(node: str) -> str:
-                    return split_node(node)[1]
-            else:
-                graph = merge(f"group{i}", [st.graphs[a] for a in apps])
-                index = {a: k for k, a in enumerate(apps)}
-
-                def local(node: str, index=index) -> str:
-                    app, n = split_node(node)
-                    return qualify(index[app], n)
-            mine = set(apps)
-            schedule = {core_name(slot): [local(n) for n in order]
-                        for slot, order in sorted(orders.items())
-                        if split_node(order[0])[0] in mine}
-            exec_time = {local(n): t for n, t in st.exec_time.items()
-                         if split_node(n)[0] in mine}
-            scenario = HsdfScenario(st.scenario, graph, exec_time, schedule)
-            model = build(f"group{i}", [scenario], {st.scenario: [st.scenario]}, st.scenario)
-            out.append(GroupModel(tuple(apps), model))
-        return tuple(out)
+        scenario = BoundScenario(st.scenario, design.scenarios[st.scenario], st.exec_time)
+        return group_models(st.graphs, [scenario], {st.scenario: [st.scenario]}, st.scenario)

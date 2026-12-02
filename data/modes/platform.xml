@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Up to eight cards of one core each, so that every core is its own fault
+     containment region. All attributes are illustrative. -->
+<platform name="cards">
+  <fcr_template name="card" max_instances="8" monetary="10">
+    <processor model="core" count="1" max_sil="4" mem="1000"
+               partitionable="false" partition_cost="0">
+      <mode name="default" cycle="1" dynPower="10" area="1" monetary="5"/>
+    </processor>
+  </fcr_template>
+</platform>

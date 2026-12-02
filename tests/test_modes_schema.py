@@ -49,8 +49,12 @@ def rejects(rec: dict, phrase: str) -> str:
 # ---------------------------------------------------------------------------
 def test_both_records_load() -> None:
     cat = load_catalogue(MODES)
-    assert cat.ids == ("duplex_standby", "doer_checker_failsafe")
-    assert all(p.has_modes for p in cat.patterns)
+    # `none` is SafeDSE's baseline record, for actors without protection
+    assert cat.ids == ("none", "duplex_standby", "doer_checker_failsafe")
+    assert [p.id for p in cat.patterns if p.has_modes] == ["duplex_standby",
+                                                           "doer_checker_failsafe"]
+    static = load_catalogue(DATA / "patterns.yaml").pattern("none")
+    assert cat.pattern("none") == static
 
 
 def test_duplex_standby() -> None:
@@ -87,6 +91,8 @@ def test_doer_checker_failsafe() -> None:
 
 def test_records_cite_publications_not_paths() -> None:
     for p in load_catalogue(MODES).patterns:
+        if not p.has_modes:
+            continue
         assert p.source and any("Armoush" in s or "Koopman" in s for s in p.source)
         assert not any("/" in s.split(",")[0] for s in p.source)
 

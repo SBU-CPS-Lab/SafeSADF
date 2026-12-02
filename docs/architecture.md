@@ -47,24 +47,25 @@ here but not written.
 | Module | Responsibility | Status |
 |---|---|---|
 | `model/fsmsadf.py` | FSM-SADF model: scenarios, channels with named persistent tokens, FSM; validation on construction (token sets match across transitions, every state reachable) | done |
-| `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification, cost model, design constraints | done |
+| `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification (with fault unit and loss reactions), cost model, design constraints (with per-mode bounds) | done |
 | `model/problem.py` | `Problem` and `load_problem`: the problem file, and the checks across inputs | done |
 | `model/errors.py` | `InputError`: file, element and reason of a malformed input | done |
-| `model/catalogue.py` | pattern catalogue: SafeDSE's records, strict reading, well-formedness checks on construction; templates with modes (`detector`, `variants`, `reactions`; `RoleState`, `LocalMode`, `Reaction`, `Variant`, `PatternTemplate`) and their checks | done (composition into health scenarios planned) |
+| `model/catalogue.py` | pattern catalogue: SafeDSE's records, strict reading, well-formedness checks on construction; templates with modes (`detector`, `variants`, `reactions`; `RoleState`, `LocalMode`, `Reaction`, `Variant`, `PatternTemplate`) and their checks | done |
 | `model/` (FSM-SADF application input) | applications with scenarios of their own | planned |
 | `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy | done |
-| `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |
+| `patterns/modes.py` | composition of pattern modes into health scenarios: fault units, lost roles, matching reactions and loss reactions, nominal, takeover and post-fault scenarios with their firing nodes and services; the state machine of the fault hypothesis and its product with the applications' machines; static orders per scenario from base orders | done (no recovery bindings, SDF applications only) |
 | `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario) and its canonical, versioned JSON form; structural validation; the types that decoder and evaluator share (`DesignMismatch`, `Violation`) | done |
 | `decode/layout.py` | genome layout: pattern, binding, priority and core-mode blocks of random keys, bounds, gene names, placement order of the nodes | done (static designs) |
 | `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling, violations | done (static designs) |
 | `decode/provision.py` | SIL provisioning of a core: promotion versus partitioning | done |
-| `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking; merging the graphs of applications that share cores | done |
+| `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking; merging the graphs of applications that share cores; one model per group of applications for a mapped design with one or more scenarios, its state machine restricted to the group | done |
 | `model/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks (used by `decode` and `evaluate`) | done |
 | `evaluate/backend.py` | analysis interface and its exceptions | done |
 | `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer; analysis by the SDF3 command-line tools | done (throughput) |
 | `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations; the evaluation file | done (static designs) |
 | `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2 | done |
-| `evaluate/timing.py`, `risk.py` | per-mode timing and takeover latency, risk figure | planned |
+| `evaluate/timing.py` | per-mode timing of a design with health scenarios: checks against the composition, guaranteed throughput per group, period per mode, violations of the per-mode bounds | done (takeover latency planned) |
+| `evaluate/risk.py` | risk figure | planned |
 | `search/objectives.py` | metrics that can be objectives, the constraint vector (one entry per kind of violation, normalised), `Outcome`, design digest | done (static designs) |
 | `search/operators.py` | block crossover (actor units, priority and mode genes), block mutation with join, duplicates by decoded design | done |
 | `search/problem.py` | `Worker` (decode and evaluate one genome), `SearchProblem` (the pymoo problem: per-run cache by design digest, process pool) | done |
@@ -114,6 +115,9 @@ HsdfScenario(name, graph: HsdfGraph, exec_time: Mapping[node, int],
 build(name, scenarios, transitions, initial, detector=None) -> FsmSadf
 core_token(core), token_names(edge, tokens)                      # generated token names
 merge(name, graphs) -> HsdfGraph; qualify(k, name) -> "A<k>_<name>"   # applications sharing cores
+BoundScenario(name, orders: {slot: (app.node, ...)}, exec_time: {app.node: int})
+group_models(graphs: {app: HsdfGraph}, scenarios, transitions, initial) -> (GroupModel, ...)
+GroupModel(applications, model: FsmSadf); core_name(slot) -> "c<slot>"   # core of a slot
 
 # evaluate/backend.py
 class AnalysisBackend(Protocol):
@@ -129,8 +133,15 @@ Evaluation.objectives -> (total cost, worst period); .worst_period, .feasible
 Evaluation.exec_time -> {scenario: {app.node: int}}, .problem
 Evaluation.to_dict(), .to_json(), .save(path)                    # the evaluation file
 Evaluator.models(problem, design, superposition=None) -> (GroupModel(applications, model), ...)
-core_name(slot) -> "c<slot>"                                     # core of a slot in the scenario graphs
 # raises DesignMismatch when the design does not fit the problem
+
+# evaluate/timing.py (docs/design.md#per-mode-timing)
+mode_timing(problem, design, backend=None, superposition=None, hypothesis="single_fault")
+    -> ModeTiming(health: HealthModel, groups: (GroupTiming, ...), exec_time, violations)
+ModeTiming.period(app), .mode_periods(app) -> {scenario: float}, .group(app), .feasible
+GroupTiming(applications, throughput, period: {scenario: float}).guaranteed_period
+mode_models(problem, design, superposition=None, hypothesis=...) -> (GroupModel, ...)
+# violations: Violation("period", app, amount), Violation("mode_period", "<app> in <scenario>", amount)
 
 # evaluate/cost.py
 Costs(hardware, development, partitioning, patterns, promotion).total
@@ -180,7 +191,8 @@ split_node("app.node") -> ("app", "node")
 # model/ (all immutable; a malformed input raises InputError)
 load_problem(path) -> Problem(name, applications, platform, wcet, constraints, safety, cost_model,
                               catalogue)
-Problem.required_sil(app, actor), .period_bound(app), .cost_profile,
+Problem.required_sil(app, actor), .period_bound(app, mode="nominal"), .loss_reaction(app, actor),
+        .cost_profile,
         .wcet_key(app, actor), .wcet_of(app, actor, core_type, mode) -> int | None
 SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}
 Platform(name, templates, fcrs, slots, core_types, bus)       # slots: one per candidate core
@@ -210,7 +222,19 @@ PlacementPair(u, v, relation, owner, patterns)
 admissible(problem, catalogue, app, actor) -> (pattern ids, notes)    # raises InputError if none
 placement_obstacle(problem, app, actor, pattern, faults) -> str | None
 slot_layout(patterns) -> (wcet types of slots, slot of each component per pattern)
-```
+
+# patterns/modes.py (docs/design.md#health-scenarios-and-the-fault-hypothesis)
+compose(problem, patterns: {app.actor: PatternChoice}, binding: {app.copy: slot},
+        superposition=None, hypothesis="single_fault") -> HealthModel   # raises DesignMismatch
+health_model(problem, design, superposition=None, hypothesis="single_fault") -> HealthModel
+HealthModel(scenarios, machine: StateMachine, units, hypothesis, graphs: {app: HsdfGraph},
+            copies: {app.node: (app.copy, ...)}).names, .transitions, .initial,
+            .scenario(name), .firing_copies(name) -> {app.copy: wcet key}
+HealthScenario(name, kind: nominal|takeover|post, unit, firing: {app.node: wcet key},
+               modes: {app: nominal|takeover|operational|degraded|fail_safe})
+FaultUnit(name, members: {app.node}, slots); fault_units(problem, binding, copies, granularity=None)
+StateMachine(transitions, initial).states; product(machines) -> (StateMachine, {state: parts})
+scenario_orders(model, base: {slot: (app.copy, ...)}) -> {scenario: {slot: (app.copy, ...)}}
 
 # search/ (docs/design.md#search)
 Settings(evaluations=10000, pop_size=100, seed=1, objectives=("total_cost", "period"),
@@ -235,10 +259,9 @@ safesadf search PROBLEM --out DIR [--seeds 1-10] [--evaluations N] [--pop-size N
 Planned:
 
 ```python
-patterns.health_scenarios(problem, design) -> scenarios and state machine
 Decoder with variants and recovery bindings                          # pattern gene over variants; recovery block
 AnalysisBackend.latency(...)                                       # takeover latency
-Evaluator.evaluate(problem, design)                                # with several health scenarios
+Evaluator.evaluate(problem, design)                                # costs and memory with several health scenarios
 search with other algorithms and constraint handling (experiment switches)
 Checker.check for designs with several health scenarios               # per-mode periods, latency
 ```
@@ -282,7 +305,8 @@ import it: it reads the JSON form with its own parser.
 
 ```
 src/safesadf/   the package
-data/           input files for tests and examples (SafeDSE's inputs, problem files)
+data/           input files for tests and examples (SafeDSE's inputs, problem files; modes/: the
+                problems of the patterns with modes)
 examples/       hand-built models: duplex standby and doer/checker on two cores
 tests/          pytest suite; tests marked sdf3 call the SDF3 tools
 tools/          build_sdf3.sh

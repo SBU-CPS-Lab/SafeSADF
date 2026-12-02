@@ -5,7 +5,7 @@ Input files for tests and examples, in the formats described in
 
 ## Origin
 
-All files except `problems/`, `patterns_modes.yaml` and this file are copies of the inputs of
+All files except `problems/`, `modes/`, `patterns_modes.yaml` and this file are copies of the inputs of
 [SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
 relative paths, with their comments unchanged. Two consequences:
 
@@ -19,9 +19,17 @@ relative paths, with their comments unchanged. Two consequences:
   the records' `source` fields and comments, as in SafeDSE.
 
 `patterns_modes.yaml` is SafeSADF's own: two pattern templates with operating
-modes (docs/inputs.md#pattern-template-with-modes). The records name their
+modes (docs/inputs.md#pattern-template-with-modes), after SafeDSE's `none`
+record, copied unchanged from `patterns.yaml`. The records name their
 sources; a value that no source gives is marked as an assumption or as
 illustrative.
+
+`modes/` is SafeSADF's own: the problems of the patterns with modes, a
+duplex (`Src -> P -> K`) and a doer/checker (`Src -> Ctl -> K`) on a platform
+of cards with one core each. Every number in it (execution times, including
+the standby and takeover times, SILs, prices, period bounds) is illustrative
+and says so in the file; the execution times are those of the hand-built
+examples in `examples/`.
 
 The benchmark inputs in `rosvall/` and `apps/` (`c_rasta` and `d_jpegEnc1`) are
 derived from DeSyDe (Rosvall and Sander, ACM TODAES 2017); the license notice

@@ -67,7 +67,9 @@ class Violation:
 
     The evaluator reports ``period`` (``subject`` is an application) and
     ``memory`` (``subject`` is ``slot <n>``), with the amount by which the
-    bound is exceeded. The decoder reports ``placement``, ``promotion`` and
+    bound is exceeded; the per-mode timing reports ``period`` for the nominal
+    scenario and ``mode_period`` (``subject`` is ``<application> in
+    <scenario>``) for the others (docs/design.md#per-mode-timing). The decoder reports ``placement``, ``promotion`` and
     ``wcet`` (``subject`` is a node) when it had to bind a node against one of
     its rules (docs/design.md#violations-of-the-decoder).
     """

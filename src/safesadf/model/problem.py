@@ -77,8 +77,17 @@ class Problem:
         sil = self.safety.sil
         return sil.get(f"{app}.{actor}", sil.get(actor, self.safety.default_sil))
 
-    def period_bound(self, app: str) -> int | None:
-        return self.constraints.period_bound(app)
+    def loss_reaction(self, app: str, actor: str) -> str:
+        """The reaction to the loss of an actor that no pattern reaction
+        covers (docs/design.md#loss-reactions): its entry ``app.actor``, else
+        its entry ``actor``, else the default."""
+        loss = self.safety.loss
+        return loss.get(f"{app}.{actor}", loss.get(actor, self.safety.default_loss))
+
+    def period_bound(self, app: str, mode: str = "nominal") -> int | None:
+        """The period bound of an application in a mode of the kind ``mode``
+        (docs/design.md#per-mode-timing); ``None``: unconstrained."""
+        return self.constraints.period_bound(app, mode)
 
     @property
     def cost_profile(self) -> CostProfile | None:
@@ -153,7 +162,7 @@ class Problem:
     def _check_safety(self) -> None:
         actors = {a.name for g in self.applications for a in g.actors}
         qualified = {f"{g.name}.{a.name}" for g in self.applications for a in g.actors}
-        for key in self.safety.sil:
+        for key in sorted(self.safety.actors):
             if key not in actors and key not in qualified:
                 raise InputError(f"{self._src('safety')}: names actor {key!r}, which is in no "
                                  f"application. Known actors: {sorted(actors)}")

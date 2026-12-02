@@ -12,11 +12,14 @@ and describes the static case: one mode in which every pattern component fires.
 `safesadf.design`), the evaluation file and the check log
 ([below](#evaluation-file), `safesadf.evaluate.evaluator`, `safesadf.check`), and
 the result files of a search ([below](#search-results), `safesadf.search`).
-The independent checker reads all of these formats with readers of its own. The extensions for pattern modes (the `detector`,
-`variants` and `reactions` keys, mode-specific WCET keys, failure rates,
-process safety times, `type="fsmsadf"` applications) are the designed format
-below; element and field names may still
-change when they are implemented, and this document will then be updated.*
+The independent checker reads all of these formats with readers of its own.
+Of the extensions for pattern modes, the `detector`, `variants` and
+`reactions` keys, mode-specific WCET keys, the fault unit, loss reactions and
+per-mode period bounds are implemented ([below](#fault-units-loss-reactions-and-per-mode-bounds)).
+Failure rates, process safety times and `type="fsmsadf"` applications are the
+designed format below; their names may still change when they are
+implemented, and this document will then be updated. The checker does not
+read the extensions yet.*
 
 ## Problem file
 
@@ -282,11 +285,43 @@ and will deadlock; add tokens to one of its edges`.
 | Application | SDF3 `type="sdf"` XML | SDF3 `type="fsmsadf"` XML, for applications with scenarios of their own |
 | Platform | both dialects: FCR templates, and the flat DeSyDe processor list | an optional failure rate per FCR template. The bus is read and not yet used: communication is ideal |
 | WCET table | format, and the `wcet_type` mechanism for pattern components | keys for mode-specific execution times, for example `takeover_<owner>` and `standby_<owner>` |
-| Design constraints | `period` per application | an optional period bound per kind of health mode |
-| Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | per actor: the process safety time and the reaction to its loss (`fail_safe` or `drop`); the fault unit (FCR by default), coverage and common-cause factor |
+| Design constraints | `period` per application | `degraded_period`, `fail_safe_period` ([below](#fault-units-loss-reactions-and-per-mode-bounds)) |
+| Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | the fault unit and the loss reaction per actor ([below](#fault-units-loss-reactions-and-per-mode-bounds)); planned: the process safety time per actor, coverage and common-cause factor |
 | Cost model | `cost_model.xml` with its sourced profiles | none |
-| Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` ([below](#pattern-template-with-modes)); two records with modes in `data/patterns_modes.yaml` |
+| Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` ([below](#pattern-template-with-modes)); two records with modes in `data/patterns_modes.yaml`, with SafeDSE's `none` |
 | Not reused | latency constraints, tactic table, MiniZinc instances, safety-argument generation | |
+
+## Fault units, loss reactions and per-mode bounds
+
+Attributes added to SafeDSE's safety specification and design constraints
+for the [composition into health scenarios](#composition-into-health-scenarios).
+Files without them read as before and get the defaults. The reasons are in
+[design.md](design.md#fault-units).
+
+```xml
+<safety fault_model="random_hw" fault_unit="fcr">
+  <default sil="0" loss="fail_safe"/>
+  <actor name="P" sil="2"/>              <!-- loss from <default> -->
+  <actor name="Log" loss="drop"/>        <!-- SIL from <default> -->
+  <actor name="app.K" sil="1" loss="drop"/>
+</safety>
+
+<designConstraints>
+  <constraint app_name="app" period="30" degraded_period="45" fail_safe_period="-1"/>
+</designConstraints>
+```
+
+| Element | Attribute | Meaning | Default |
+|---|---|---|---|
+| `<safety>` | `fault_unit` | what one fault takes away: `fcr` (a card), `core` (a core slot), `node` (one actor or pattern component) ([design.md](design.md#fault-units)) | `fcr` |
+| `<default>`, `<actor>` | `loss` | the reaction of an actor to a loss that its pattern has no reaction for: `fail_safe` (its application stops) or `drop` (the actor stops, its consumers run on a default value) ([design.md](design.md#loss-reactions)) | `fail_safe` |
+| `<constraint>` | `degraded_period` | the period bound of the application in a degraded mode; `-1` unconstrained | `period` |
+| `<constraint>` | `fail_safe_period` | the period bound in a fail-safe mode (a pattern's fail-safe reaction, for example the doer/checker's); `-1` unconstrained | `period` |
+
+An `<actor>` names `sil`, `loss` or both, and an actor appears at most once.
+As for the SIL, `application.actor` takes precedence over `actor`, and both
+over `<default>`. `period` bounds the nominal and the operational modes.
+A bound of `0` is an error, as for `period`.
 
 ## Pattern template with modes
 
@@ -378,18 +413,35 @@ every actor that has WCET entries for all components of a template, each key
 the template's modes select must have an entry. A template whose components
 lack entries for an actor is not admissible for it and is not checked for it.
 
-Until the analysis of modes is implemented, the static pipeline (superposition,
-decoder, evaluator) treats every role of a template as firing and accepts
-only the variant `default`. A catalogue with modes belongs in its own file,
-as `data/patterns_modes.yaml`.
+The static pipeline (superposition, decoder, static evaluator, checker)
+treats every role of a template as firing and accepts only the variant
+`default`. Only the composition and the per-mode timing read the modes. A
+catalogue with modes belongs in its own file, as `data/patterns_modes.yaml`.
 
 ### Composition into health scenarios
 
-The health scenarios of a design are the nominal scenario, and for every fault
-unit the design uses, a takeover scenario and an absorbing post-fault
-scenario. For a lost unit, each actor's pattern contributes the reaction whose
-`when_lost` matches its roles on that unit; an actor that has no matching
-reaction follows its loss reaction from the safety specification. The state
-machine is the product of the application's own state machine with: nominal to
-nominal or to a takeover, takeover to its post-fault scenario, post-fault to
-itself.
+`safesadf.patterns.modes.compose(problem, patterns, binding)` gives the health
+scenarios of a pattern choice and a binding; `health_model(problem, design)`
+takes both from a design. The rules and their reasons are in
+[design.md](design.md#health-scenarios-and-the-fault-hypothesis).
+
+- Scenarios: `nominal`; for every fault unit that the binding uses and whose
+  loss leaves an application running, `takeover_<unit>` (only if a matching
+  reaction has a `transition`) and `post_<unit>`. Unit names: `f<index>`
+  (card), `s<slot>` (core slot) or `<application>_<node>` (node).
+- For a lost unit, each actor's pattern contributes the reaction whose
+  `when_lost` equals its roles on that unit. An actor without such a
+  reaction follows its loss reaction from the safety specification.
+- The state machine under `single_fault` (default): nominal to nominal or to
+  a unit's first scenario, takeover to its post-fault scenario, post-fault to
+  itself; under `unrestricted`, every scenario to every scenario. It is
+  multiplied with each application's own state machine (one state for an SDF
+  application, which keeps the names).
+
+A design with health scenarios names them all in `scenarios`
+([Design file](#design-file)), each with the static orders of the copies
+that fire in it. `scenario_orders(model, base)` derives them from one base
+order per core slot. `safesadf.evaluate.timing.mode_timing(problem, design)`
+gives the guaranteed throughput per group of applications, the period of
+every mode and the violations of the bounds above
+([design.md](design.md#per-mode-timing)).

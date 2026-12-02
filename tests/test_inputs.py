@@ -397,7 +397,7 @@ def test_safety_cost_and_constraint_errors(tmp_path: Path) -> None:
         parse_safety(write(tmp_path, "s.xml", '<safety fault_model="sometimes"/>'))
     with pytest.raises(InputError, match=r"<safety>: attribute allow_promotion='maybe' must be 'true' or 'false'"):
         parse_safety(write(tmp_path, "s.xml", '<safety allow_promotion="maybe"/>'))
-    with pytest.raises(InputError, match=r"<actor name='x'>: a second SIL"):
+    with pytest.raises(InputError, match=r"<actor name='x'>: a second entry"):
         parse_safety(write(tmp_path, "s.xml", '<safety><actor name="x" sil="1"/><actor name="x" sil="2"/></safety>'))
 
     two_levels = '<cost_model><profile name="p"><sil level="0" multiplier="100"/></profile></cost_model>'

@@ -43,10 +43,13 @@ genome within bounds into a design that the checker accepts, and the search
 (`safesadf search`): NSGA-II over that genome with operators per gene block,
 evaluation in worker processes, result files, and every reported design
 re-validated by the checker; it finds SafeDSE's total-cost optima of two
-instances. Pattern templates with operating modes can be read and checked
-(`data/patterns_modes.yaml`); their analysis (health scenarios, per-mode
-throughput) is designed (see [docs/architecture.md](docs/architecture.md))
-but not yet implemented.
+instances. Pattern templates with operating modes (`data/patterns_modes.yaml`)
+are composed into the health scenarios of a design under the single-fault
+hypothesis (`safesadf.patterns.modes`), and the throughput of every mode is
+analysed against per-mode bounds (`safesadf.evaluate.timing`). Takeover
+latency, risk, the search over variants and the checker for designs with
+modes are designed (see [docs/architecture.md](docs/architecture.md)) but not
+yet implemented.
 
 ## Quick start
 

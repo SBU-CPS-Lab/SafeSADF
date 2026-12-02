@@ -52,6 +52,7 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_design.py tests/test_examples.py   # design file; two-core examples
 .venv/bin/pytest tests/test_catalogue.py tests/test_superpose.py   # pattern catalogue; superposition
 .venv/bin/pytest tests/test_modes_schema.py   # pattern templates with modes
+.venv/bin/pytest tests/test_health_scenarios.py   # health scenarios and per-mode timing
 .venv/bin/pytest tests/test_static_optima.py tests/test_cost.py     # static evaluation; cost terms
 .venv/bin/pytest tests/test_check.py         # independent checker
 .venv/bin/pytest tests/test_decoder.py       # genome layout and decoder (about 2 minutes)
@@ -255,6 +256,49 @@ no entry, a SIL below a node's requirement, ...) raises `DesignMismatch`.
 `safesadf.decode.provision` gives the provisioning of a core, its SIL
 and whether partitioning is cheaper than promotion
 ([design.md](design.md#cost-terms-and-sil-provisioning)).
+
+### Health scenarios and per-mode timing
+
+A design whose patterns have modes has several health scenarios. `compose`
+gives them for a pattern choice and a binding: the nominal scenario, and per
+fault unit a takeover and a post-fault scenario, with the state machine of
+the single-fault hypothesis
+([design.md](design.md#health-scenarios-and-the-fault-hypothesis)).
+`scenario_orders` restricts one static order per core slot to each scenario,
+and `mode_timing` analyses the design
+([design.md](design.md#per-mode-timing)). The duplex below runs on two cards
+with a cold spare; its problem is in `data/modes/` (illustrative times).
+
+```python
+from safesadf.design import CoreConfig, Design, PatternChoice
+from safesadf.evaluate.timing import mode_timing
+from safesadf.model import load_problem
+from safesadf.patterns.modes import compose, scenario_orders
+
+problem = load_problem("data/modes/duplex.yaml")
+patterns = {"duplex.Src": PatternChoice("none"), "duplex.K": PatternChoice("none"),
+            "duplex.P": PatternChoice("duplex_standby", "cold")}
+base = {0: ["duplex.P"], 1: ["duplex.Src", "duplex.P_c0", "duplex.P_c1", "duplex.K"]}
+health = compose(problem, patterns, {n: s for s, o in base.items() for n in o})
+health.names                  # ('nominal', 'takeover_f0', 'post_f0'): card 0 lost
+dict(health.transitions)      # {'nominal': ('nominal', 'takeover_f0'), 'takeover_f0': ('post_f0',),
+                              #  'post_f0': ('post_f0',)}
+dict(health.scenario("takeover_f0").firing)   # the spare takes over with 'takeover_P'
+design = Design(patterns, {0: CoreConfig("default", 2), 1: CoreConfig("default", 2)},
+                scenario_orders(health, base), problem=problem.name)
+t = mode_timing(problem, design)
+t.period("duplex")            # 13.99999440000224: guaranteed, 14 to SDF3's six digits
+t.mode_periods("duplex")      # {'nominal': 13.99..., 'takeover_f0': 28.99..., 'post_f0': 13.99...}
+t.violations                  # (): every mode but the takeover meets its bound (30)
+```
+
+The loss of card 1 (source, spare, detector, sink) stops the application
+(`fail_safe`, the default loss reaction), so it has no scenario. The fault
+unit, the loss reactions and the per-mode bounds are set in the safety
+specification and the constraints
+([inputs.md](inputs.md#fault-units-loss-reactions-and-per-mode-bounds)).
+`hypothesis="unrestricted"` lets every scenario follow every other; it gives
+1/29 here, because the takeover may then repeat.
 
 ### Decoding a genome
 

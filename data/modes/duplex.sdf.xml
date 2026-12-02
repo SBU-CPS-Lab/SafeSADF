@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!-- A chain Src -> P -> K: the application of the duplex examples
+     (examples/duplex_standby.py). P is the actor that a pattern protects. -->
+<sdf3 version="1.0" type="sdf">
+  <applicationGraph name="duplex">
+    <sdf name="duplex" type="Chain">
+      <actor name="Src" type="Src">
+        <port name="o" type="out" rate="1"/>
+      </actor>
+      <actor name="P" type="P">
+        <port name="i" type="in" rate="1"/>
+        <port name="o" type="out" rate="1"/>
+      </actor>
+      <actor name="K" type="K">
+        <port name="i" type="in" rate="1"/>
+      </actor>
+      <channel name="c1" srcActor="Src" srcPort="o" dstActor="P" dstPort="i"/>
+      <channel name="c2" srcActor="P" srcPort="o" dstActor="K" dstPort="i"/>
+    </sdf>
+  </applicationGraph>
+</sdf3>

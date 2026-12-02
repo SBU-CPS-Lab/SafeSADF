@@ -1,8 +1,13 @@
-"""The safety specification: required SIL per actor, fault model, cost profile.
+"""The safety specification: required SIL per actor, fault model, cost profile,
+and the fault hypothesis of pattern modes: the unit of a single fault and the
+reaction to the loss of an actor.
 
 Derived from SafeDSE (``load_safety`` in ``tools/build_dzn.py``, BSD-3-Clause,
 see NOTICE). The parser reads the file alone; the actors it names are checked
 against the application graphs by :class:`~safesadf.model.problem.Problem`.
+The fault unit and the loss reactions are SafeSADF's additions
+(docs/inputs.md#safety-specification); SafeDSE's files do not state them and
+get the defaults.
 """
 from __future__ import annotations
 
@@ -16,27 +21,51 @@ from .errors import InputError
 
 FAULT_MODELS = ("random_hw", "systematic_sw", "both")
 SIL_LEVELS = range(5)
+FAULT_UNITS = ("fcr", "core", "node")
+"""What a single fault takes away: a fault containment region (card) of the
+platform, one core, or one node (an actor or a pattern component with all its
+firing copies) (docs/design.md#fault-units)."""
+LOSS_REACTIONS = ("fail_safe", "drop")
+"""What happens to an actor whose loss no pattern reaction covers
+(docs/design.md#loss-reactions)."""
 
 
 @dataclass(frozen=True)
 class SafetySpec:
     """``sil`` holds the actors that the file names, ``default_sil`` applies to
     every other actor. ``cost_profile`` is ``None`` when the file names none:
-    the cost model's default profile applies. Without a file, every actor has
-    SIL 0, the fault model is ``random_hw`` and SIL promotion is allowed."""
+    the cost model's default profile applies. ``fault_unit`` is one of
+    :data:`FAULT_UNITS`; ``loss`` holds the loss reactions that the file
+    names, ``default_loss`` applies to every other actor. Without a file,
+    every actor has SIL 0, the fault model is ``random_hw``, SIL promotion is
+    allowed, the fault unit is ``fcr`` and every loss reaction ``fail_safe``."""
     fault_model: str = "random_hw"
     cost_profile: str | None = None
     allow_promotion: bool = True
     default_sil: int = 0
     sil: Mapping[str, int] = field(default_factory=dict)
+    fault_unit: str = "fcr"
+    default_loss: str = "fail_safe"
+    loss: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sil", MappingProxyType(dict(self.sil)))
+        object.__setattr__(self, "loss", MappingProxyType(dict(self.loss)))
         if self.fault_model not in FAULT_MODELS:
             raise InputError(f"fault_model={self.fault_model!r} must be one of {list(FAULT_MODELS)}")
         for sil in (self.default_sil, *self.sil.values()):
             if sil not in SIL_LEVELS:
                 raise InputError(f"SIL {sil} is outside 0 to 4")
+        if self.fault_unit not in FAULT_UNITS:
+            raise InputError(f"fault_unit={self.fault_unit!r} must be one of {list(FAULT_UNITS)}")
+        for loss in (self.default_loss, *self.loss.values()):
+            if loss not in LOSS_REACTIONS:
+                raise InputError(f"loss={loss!r} must be one of {list(LOSS_REACTIONS)}")
+
+    @property
+    def actors(self) -> frozenset[str]:
+        """The actor names the file states something for."""
+        return frozenset(self.sil) | frozenset(self.loss)
 
 
 def parse_safety(path: str | Path) -> SafetySpec:
@@ -45,13 +74,34 @@ def parse_safety(path: str | Path) -> SafetySpec:
     fault_model = r.text(root, "fault_model", "random_hw")
     if fault_model not in FAULT_MODELS:
         raise r.error(root, f"fault_model={fault_model!r} must be one of {list(FAULT_MODELS)}")
+    fault_unit = r.text(root, "fault_unit", "fcr")
+    if fault_unit not in FAULT_UNITS:
+        raise r.error(root, f"fault_unit={fault_unit!r} must be one of {list(FAULT_UNITS)}")
+
+    def loss_of(el, default: str | None) -> str | None:
+        value = r.text(el, "loss", default)
+        if value is not None and value not in LOSS_REACTIONS:
+            raise r.error(el, f"loss={value!r} must be one of {list(LOSS_REACTIONS)}")
+        return value
+
     default = root.find("default")
     default_sil = r.integer(default, "sil", 0, minimum=0, maximum=4) if default is not None else 0
+    default_loss = loss_of(default, "fail_safe") if default is not None else "fail_safe"
     sil: dict[str, int] = {}
+    loss: dict[str, str] = {}
+    seen: set[str] = set()
     for a in root.findall("actor"):
         name = r.text(a, "name")
-        if name in sil:
-            raise r.error(a, "a second SIL for this actor")
-        sil[name] = r.integer(a, "sil", minimum=0, maximum=4)
+        if name in seen:
+            raise r.error(a, "a second entry for this actor")
+        seen.add(name)
+        if "sil" not in a.attrib and "loss" not in a.attrib:
+            raise r.error(a, "states neither 'sil' nor 'loss'")
+        if "sil" in a.attrib:
+            sil[name] = r.integer(a, "sil", minimum=0, maximum=4)
+        reaction = loss_of(a, None)
+        if reaction is not None:
+            loss[name] = reaction
     return SafetySpec(fault_model, root.get("cost_profile"),
-                      r.boolean(root, "allow_promotion", True), default_sil, sil)
+                      r.boolean(root, "allow_promotion", True), default_sil, sil,
+                      fault_unit, default_loss, loss)

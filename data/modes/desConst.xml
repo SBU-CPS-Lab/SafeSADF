@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Period bounds, illustrative. `period` bounds every mode that has no bound
+     of its own; fail_safe_period bounds the doer/checker's fail-safe mode. -->
+<designConstraints>
+  <constraint app_name="duplex" period="30"/>
+  <constraint app_name="doer_checker" period="20" fail_safe_period="10"/>
+</designConstraints>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Ctl needs a pattern (SIL 2 is above the ceiling of `none`); Src and K do
+     not. Fault unit and loss reactions take their defaults: the card (fcr),
+     and fail_safe. The SILs are illustrative. -->
+<safety fault_model="random_hw">
+  <default sil="0"/>
+  <actor name="Ctl" sil="2"/>
+</safety>

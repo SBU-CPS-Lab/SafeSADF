@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!-- A chain Src -> Ctl -> K: the application of the doer/checker example
+     (examples/doer_checker.py). Ctl is the actor that a pattern protects. -->
+<sdf3 version="1.0" type="sdf">
+  <applicationGraph name="doer_checker">
+    <sdf name="doer_checker" type="Chain">
+      <actor name="Src" type="Src">
+        <port name="o" type="out" rate="1"/>
+      </actor>
+      <actor name="Ctl" type="Ctl">
+        <port name="i" type="in" rate="1"/>
+        <port name="o" type="out" rate="1"/>
+      </actor>
+      <actor name="K" type="K">
+        <port name="i" type="in" rate="1"/>
+      </actor>
+      <channel name="c1" srcActor="Src" srcPort="o" dstActor="Ctl" dstPort="i"/>
+      <channel name="c2" srcActor="Ctl" srcPort="o" dstActor="K" dstPort="i"/>
+    </sdf>
+  </applicationGraph>
+</sdf3>

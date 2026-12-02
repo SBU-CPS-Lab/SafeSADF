@@ -10,6 +10,8 @@ Contents
 - [Modelling approach](#modelling-approach)
   - [Pattern modes as scenarios](#pattern-modes-as-scenarios)
   - [Health scenarios and the fault hypothesis](#health-scenarios-and-the-fault-hypothesis)
+  - [Fault units](#fault-units)
+  - [Loss reactions](#loss-reactions)
   - [Switching at iteration boundaries](#switching-at-iteration-boundaries)
   - [Bindings per scenario](#bindings-per-scenario)
   - [Hand-built examples](#hand-built-examples)
@@ -39,6 +41,7 @@ Contents
   - [JSON form](#json-form)
 - [Evaluation](#evaluation)
   - [Static evaluation](#static-evaluation)
+  - [Per-mode timing](#per-mode-timing)
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
   - [Genome](#genome)
@@ -87,17 +90,164 @@ fault is assumed (`tests/test_duplex_standby.py`).
 
 ### Health scenarios and the fault hypothesis
 
-*Planned.* A health scenario is a system-wide combination of pattern modes.
-SafeSADF assumes a single-fault hypothesis: at most one fault unit (by default
-a fault containment region of the platform) fails, and after the takeover the
-system stays in the post-fault mode. The number of health scenarios therefore
-grows linearly with the number of fault units the design uses (nominal, plus
-one takeover and one post-fault scenario per unit), not exponentially. The
-long-run throughput of a post-fault mode is a per-mode requirement; the
-takeover matters only for latency.
+*Implemented* (`patterns/modes.py`, `compose` and `health_model`;
+`tests/test_health_scenarios.py`). A health scenario is a system-wide
+combination of pattern modes. SafeSADF assumes a single-fault hypothesis: at
+most one fault unit fails ([Fault units](#fault-units)), and after the
+takeover the system stays in the post-fault mode. The composition takes the
+pattern and variant of every actor, the binding and the safety specification,
+and gives:
+
+- `nominal`: every actor in the nominal mode of its variant.
+- For every fault unit that the binding uses and whose loss leaves an
+  application running: `takeover_<unit>`, when a reaction of an affected
+  actor has a transition mode, and `post_<unit>`, which is absorbing.
+
+The **lost roles** of an actor are the roles of its pattern whose node has a
+firing copy bound to the unit (for an actor without a pattern, the actor). The
+reaction whose `when_lost` *equals* that set applies. A reaction for a smaller
+set would run a lost role, and one for a larger set assumes the loss of a role
+that still works and may still drive the output, so neither is taken. An actor
+without a matching reaction follows its loss reaction
+([Loss reactions](#loss-reactions)). In the takeover scenario, actors whose
+reaction has a transition are in that mode. The other actors that react are
+already in their post-fault mode: a hot spare, the doer/checker's fail-safe
+mode, a dropped actor. Actors that lose nothing stay in their nominal mode.
+Actors that lose roles on the same unit share one takeover iteration.
+
+The number of health scenarios is therefore at most 1 + 2 × (fault units the
+binding uses): it grows linearly, not exponentially, because only one unit
+fails. For chains of 1 to 6 duplexed actors, each owner on a card of its own,
+the count is 1 + 2k at every granularity of fault unit.
+
+Each scenario records the **service** of every application that runs. It is
+`nominal` if no actor of the application is affected; otherwise it is the
+worst outcome of the reactions of its affected actors (`operational` <
+`degraded` < `fail_safe`), and a dropped actor counts as `degraded`. In the
+takeover scenario it is `takeover`. An application that has stopped is
+absent. The period bound of every mode follows from the service
+([Per-mode timing](#per-mode-timing)).
+
+**State machine.** The fault hypothesis is the scenario state machine
+(`hypothesis`):
+
+- `single_fault` (default): `nominal` repeats or moves to the first scenario
+  of any unit; a takeover lasts one iteration and moves to its post-fault
+  scenario; a post-fault scenario repeats for ever. The only cycles are the
+  self-loops of `nominal` and of the post-fault scenarios. So the guaranteed
+  throughput is set by the slowest of their periods, and a takeover affects
+  latency only.
+- `unrestricted`: every health scenario may follow every other, so faults may
+  recur and recover without limit. It is a comparison case, not a hypothesis
+  of the tool. It reproduces the hand-built example in which the takeover
+  repeats (1/29).
+
+The health machine is composed with each application's own state machine by
+a synchronous product (`product`). Every machine switches at the same
+iteration boundary ([below](#switching-at-iteration-boundaries)), and only
+the states reachable from the initial ones are kept. A product state is named
+by its components joined with `_`, leaving out machines with one state. An SDF
+application has a one-state machine, so the health scenarios keep their
+names. Applications with scenarios of their own need the FSM-SADF input
+format, which is not read yet.
+
+**Validation.** The duplex and the doer/checker of
+`data/patterns_modes.yaml` give exactly the values of the hand-built examples
+([Hand-built examples](#hand-built-examples)), with the problems in
+`data/modes/`. The exact analysis gives them and SDF3 agrees within its six
+digits:
+
+| Composed design | Fault unit | Scenarios (period) | Guaranteed throughput |
+|---|---|---|---|
+| duplex, hot, one core | node | nominal (24), post (14) | 1/24 |
+| duplex, cold, one core, single fault | node | nominal (14), takeover (29), post (14) | 1/14 |
+| duplex, cold, one core, unrestricted | node | the same | 1/29 |
+| duplex, warm (standby 3), one core | node | nominal (17), takeover (29), post (14) | 1/17 |
+| duplex, hot, two cards | fcr | nominal (14), post (14) | 1/14 |
+| duplex, cold or warm, two cards, single fault | fcr | nominal (14), takeover (29), post (14) | 1/14 |
+| duplex, cold, two cards, unrestricted | fcr | the same | 1/29 |
+| doer/checker, two cards | fcr | nominal (15), post (5) | 1/15 |
+
+On one core the fault unit is the node, the primary channel: with card or
+core units, the loss of the only core would stop everything. The one-core
+designs bind all nodes to one core of the two-card platform. This breaks the
+duplex's `DIFFERENT_FCR` relation on purpose, to reproduce the one-core model
+of `tests/test_duplex_standby.py`. Composition and timing do not check
+placement relations; the decoder and the checker do.
 
 The mode manager that switches scenarios is assumed to be trusted: faults of
 the detector itself are outside the model.
+
+### Fault units
+
+*Implemented* (`fault_unit` on the safety specification,
+[inputs.md](inputs.md#fault-units-loss-reactions-and-per-mode-bounds)). A fault
+unit is what one fault takes away. The specification chooses the granularity:
+
+| `fault_unit` | Unit | Name |
+|---|---|---|
+| `fcr` (default) | a fault containment region: a card of the platform, with all its cores | `f<index>` |
+| `core` | one core slot | `s<slot>` |
+| `node` | one node of the superposed graph (an actor or a pattern component) with all its firing copies | `<application>_<node>` |
+
+The default is the card, because a random hardware fault takes down the
+cores that share a supply, a clock and a board. This is what the catalogue's
+`DIFFERENT_FCR` relations protect against. A flat platform (the DeSyDe
+dialect) makes every processor its own region, so there `fcr` and `core`
+coincide. `core` suits platforms whose cores fail independently within a card.
+`node`, the loss of one software channel, is the fault of the hand-built
+one-core model.
+
+The units are those the binding uses, in index order (node units in the
+order of the applications and of their graphs). A unit with nothing bound to
+it changes nothing. Node unit names that would collide, or that are not
+identifiers, are an input error that asks for a rename.
+
+Not taken: units chosen per actor, and combinations of units (common-cause
+faults). Both depart from the single-fault hypothesis, which the research
+question fixes, and the second makes the scenario count exponential.
+
+### Loss reactions
+
+*Implemented* (`loss` on `<default>` and `<actor>` of the safety
+specification). A loss reaction says what an actor does when it loses roles
+that no reaction of its pattern covers. That happens to an actor without a
+pattern (`none`), and to a protected actor that loses roles its pattern has
+no reaction for, such as the duplex's standby channel or detector, or the
+doer/checker's checker.
+
+- `fail_safe` (default): the application stops at the next iteration
+  boundary and stays in its safe state, which the trusted mode manager holds.
+  It has no scenario after the loss and no period bound. If one actor of an
+  application takes `fail_safe` on a unit, the whole application stops for
+  that unit, and the takeovers of its other actors there do not happen.
+- `drop`: the actor and every role of its pattern stop. Their output
+  channels are removed (their tokens parked), and their consumers run on a
+  default value. The application continues with service `degraded`. An
+  application left with no node that fires counts as stopped.
+
+A unit whose loss stops every application has no health scenario: the
+system is then in its safe state, which has no timing requirement.
+
+`fail_safe` is the default because it is the conservative reading of a loss
+that the design does not handle: without a stated continuation, the function
+is not assumed to go on. `drop` is for functions whose loss the application
+tolerates, for example an output that only informs. A stop that the pattern
+itself defines, such as the doer/checker's fail-safe reaction, is not a loss
+reaction: there the checker keeps the safe value, so the application keeps a
+scenario (`post_<unit>`, service `fail_safe`) with a bound of its own.
+
+A consequence: SafeDSE's records have no reactions, so for a problem with one
+application every loss of a used card stops it. The composition of a static
+design is then the nominal scenario alone, with the static period. The three
+verified SafeDSE optima give 1130, 1079 and 1185. With several applications,
+the loss of a card that only some of them use leaves the others in service
+`nominal` on fewer nodes. That is a post-fault scenario of its own, whose
+period is not above the nominal one: restricting a static order removes nodes
+and keeps the order of the rest, so every cycle of the restricted graph has a
+cycle of the full graph with the same tokens and at least its weight.
+`tests/test_health_scenarios.py` checks this on random static designs of
+five SafeDSE problems.
 
 ### Switching at iteration boundaries
 
@@ -113,12 +263,20 @@ over all allowed scenario sequences.
 
 ### Bindings per scenario
 
-*Planned; the design already holds a binding per health scenario
+*Partly implemented; the design holds a binding per health scenario
 ([Design](#design)).* Application scenarios (input-dependent behaviour) may
 change every iteration, so moving actors between cores when they change is
 unrealistic: all application scenarios share one binding. Health scenarios
 change rarely and persist, so each failure scenario may have its own recovery
 binding, with a one-time migration delay.
+
+Recovery bindings are not implemented yet. A node keeps its core slot in
+every health scenario that binds it, and a design in which a node moves
+raises `DesignMismatch` (`health_model`). The static orders of the scenarios
+can be derived from one base order per slot: `scenario_orders` restricts it
+to the copies that fire in each scenario. The restriction keeps the base
+order's freedom from deadlock, because a scenario keeps a subset of the
+nodes and of the edges between them, in the same relative order.
 
 ### Hand-built examples
 
@@ -533,8 +691,8 @@ question of how such a key applies does not arise yet.
 
 ### Pattern templates with modes
 
-*Implemented* (`model/catalogue.py`: the schema and its checks; the
-composition into health scenarios is [planned](#health-scenarios-and-the-fault-hypothesis)).
+*Implemented* (`model/catalogue.py`: the schema and its checks;
+`patterns/modes.py`: the [composition into health scenarios](#health-scenarios-and-the-fault-hypothesis)).
 A record that states modes is a template: it keeps SafeDSE's fields and adds
 `detector`, `variants` and `reactions` ([inputs.md](inputs.md#pattern-template-with-modes)).
 The modes of [Pattern modes as scenarios](#pattern-modes-as-scenarios) are
@@ -611,6 +769,7 @@ The records of `data/patterns_modes.yaml`:
 
 | Record | Variants | Reactions | Source |
 |---|---|---|---|
+| `none` | `default` | none: the actor follows its loss reaction | SafeDSE's record, unchanged, so that actors that need no protection have a pattern |
 | `duplex_standby` | hot, warm, cold | loss of the owner: takeover (warm, cold) or direct switch (hot), then `backup` runs; outcome operational | Armoush, Sec. 7.3: structure and the three arrangements of the spare; Koopman |
 | `doer_checker_failsafe` | `default` | loss of the owner: absorbing fail-safe mode without the doer; outcome fail_safe | Koopman: Low SIL Doer/Checker Pair; the checker implements the failsafes |
 
@@ -833,7 +992,8 @@ has one health scenario. Its evaluation against a problem gives the period of
 every application ([Periods of several applications](#periods-of-several-applications)),
 the cost terms, the memory of every used core and the constraint violations.
 The objectives are total cost and the worst period. Designs with several
-health scenarios are rejected until pattern modes are composed.
+health scenarios are rejected here; their timing is the
+[per-mode timing](#per-mode-timing).
 
 The nodes that fire follow from the pattern choice (the active graph of the
 superposition, unfolded). The design must bind exactly these nodes. The
@@ -873,6 +1033,51 @@ key, or a component's resolved key) on the core type and mode of its slot.
   core types. The exact periods are 1130, 1079 and 1185, SafeDSE's periods.
   Hardware, development, partitioning, pattern, total and promotion cost are
   equal to SafeDSE's in each case.
+
+### Per-mode timing
+
+*Implemented* (`evaluate/timing.py`, `mode_timing`). A design with health
+scenarios is checked against its composition, and then analysed:
+
+- **Checks.** These raise `DesignMismatch`. The design must name exactly the
+  composed scenarios, and each scenario must bind exactly the copies that
+  fire in it. Every copy needs a WCET entry for its key in that scenario on
+  the core type and mode of its slot (a cold spare in the takeover
+  scenario fires with `takeover_<owner>`). The core configurations must
+  exist, as in the static case.
+- **Models.** Applications that share a core slot in any health scenario
+  form a group ([Periods of several applications](#periods-of-several-applications)).
+  Each group's model has the scenarios in which some node of the group fires.
+  Its state machine is the composed one, restricted to those scenarios
+  (`bag.group_models`). A transition into a scenario without the group ends
+  the group's sequence there, because its applications have stopped; a
+  scenario that then has no successor is removed too, because no infinite
+  sequence of the group passes through it.
+- **Figures.** For each group: the guaranteed throughput over every sequence
+  that its state machine allows, and the period of every scenario when it
+  repeats on its own ([Period of a scenario](#period-of-a-scenario)). An
+  application's period in a mode is its group's period in that scenario.
+- **Bounds per mode.** Every scenario except the takeovers is compared with
+  the bound of the service that the application delivers in it. `period`
+  bounds the nominal and the operational service. `degraded_period` and
+  `fail_safe_period` bound the other two, and without them `period` does.
+  A violation is `period` in the nominal scenario, as in the static case, and
+  `mode_period` with subject `<application> in <scenario>` in the others; the
+  amount and the tolerance are those of the static evaluation. A takeover
+  lasts one iteration: its effect is on latency, which is compared with the
+  process safety time ([Takeover latency](#takeover-latency)), not on the
+  period.
+
+`operational` shares the nominal bound because the outcome claims full
+service after the fault. A degraded or fail-safe service may run at a slower
+rate, which the specification states per application, or it takes the
+nominal bound when it states none.
+
+`ModeTiming.period(app)` is the group's guaranteed period. It includes
+scenarios of the group in which the application itself has stopped, so for an
+application that shares cores with others it can be pessimistic; the bounds
+are therefore checked per mode. The costs and the memory of a modal design are
+not evaluated yet; they come with the search over variants.
 
 ### Cost terms and SIL provisioning
 
@@ -1427,6 +1632,12 @@ reason as above.
   persistent tokens than its throughput needs.
 - Scenario switches happen at iteration boundaries (delayed detection).
 - The detector and mode manager are trusted.
+- Health scenarios assume a single fault of one unit. A node keeps its core
+  slot in every health scenario (no recovery bindings yet), and applications
+  have no scenarios of their own (no FSM-SADF input yet)
+  ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)). Per-mode
+  timing gives periods and bound violations, not costs, memory, takeover
+  latency or risk ([Per-mode timing](#per-mode-timing)).
 - Every role of a pattern carries the actor's required SIL; `sil_offset`
   (a doer developed below its checker's SIL) is not used yet.
 - The per-component development multipliers of the catalogue are not priced

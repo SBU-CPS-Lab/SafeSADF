@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Execution times of the hand-built examples (examples/duplex_standby.py,
+     examples/doer_checker.py), with the keys that the modes of
+     data/patterns_modes.yaml select. All values are illustrative; standby_P,
+     the time of a warm spare in its idle state, has no counterpart in the
+     examples. -->
+<WCET_table>
+  <mapping task_type="Src"><wcet processor="default" mode="default" wcet="1"/></mapping>
+  <mapping task_type="K"><wcet processor="default" mode="default" wcet="1"/></mapping>
+  <!-- duplex: the primary P, its standby (key P as well) and its detector -->
+  <mapping task_type="P"><wcet processor="default" mode="default" wcet="10"/></mapping>
+  <mapping task_type="detector_P"><wcet processor="default" mode="default" wcet="2"/></mapping>
+  <mapping task_type="standby_P"><wcet processor="default" mode="default" wcet="3"/></mapping>
+  <!-- the spare in its takeover iteration: start-up, state restore and computation -->
+  <mapping task_type="takeover_P"><wcet processor="default" mode="default" wcet="25"/></mapping>
+  <!-- doer/checker: the doer Ctl and its checker -->
+  <mapping task_type="Ctl"><wcet processor="default" mode="default" wcet="10"/></mapping>
+  <mapping task_type="checker_Ctl"><wcet processor="default" mode="default" wcet="3"/></mapping>
+</WCET_table>
