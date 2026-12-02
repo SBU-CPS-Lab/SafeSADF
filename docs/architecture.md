@@ -3,7 +3,8 @@
 SafeSADF is a Python package with an external analysis kernel (SDF3). This
 document describes its parts, their interfaces and which of them exist. The
 reasons behind the choices are in [design.md](design.md), the input formats
-in [inputs.md](inputs.md), the commands in [usage.md](usage.md).
+in [inputs.md](inputs.md), the patterns of the library in
+[patterns.md](patterns.md), the commands in [usage.md](usage.md).
 
 ## Pipeline
 
@@ -51,6 +52,7 @@ here but not written.
 | `model/problem.py` | `Problem` and `load_problem`: the problem file, and the checks across inputs | done |
 | `model/errors.py` | `InputError`: file, element and reason of a malformed input | done |
 | `model/catalogue.py` | pattern catalogue: SafeDSE's records, strict reading, well-formedness checks on construction; templates with modes (`detector`, `variants`, `reactions`; `RoleState`, `LocalMode`, `Reaction`, `Variant`, `PatternTemplate`) and their checks | done |
+| `data/patterns_modes.yaml` | the pattern library: six templates with modes and their sources ([patterns.md](patterns.md)) | done |
 | `model/` (FSM-SADF application input) | applications with scenarios of their own | planned |
 | `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy | done |
 | `patterns/modes.py` | composition of pattern modes into health scenarios: fault units, lost roles, matching reactions and loss reactions, nominal, takeover and post-fault scenarios with their firing nodes, services and the applications that lose the output of the iteration of the fault; output nodes per application; the state machine of the fault hypothesis and its product with the applications' machines; static orders per scenario from base orders | done (no recovery bindings, SDF applications only) |
@@ -321,8 +323,9 @@ import it: it reads the JSON form with its own parser.
 
 ```
 src/safesadf/   the package
-data/           input files for tests and examples (SafeDSE's inputs, problem files; modes/: the
-                problems of the patterns with modes)
+data/           input files for tests and examples (SafeDSE's inputs, problem files; the pattern
+                library patterns_modes.yaml; modes/: the problems of the duplex and the
+                doer/checker; library/: the reference chain of the pattern library)
 examples/       hand-built models: duplex standby and doer/checker on two cores
 tests/          pytest suite; tests marked sdf3 call the SDF3 tools
 tools/          build_sdf3.sh

@@ -1,8 +1,9 @@
 """The mode schema of pattern templates (docs/inputs.md#pattern-template-with-modes,
 docs/design.md#pattern-templates-with-modes).
 
-- the two records of ``data/patterns_modes.yaml`` load, with the variants and
-  reactions that their sources give;
+- the duplex and the doer/checker of ``data/patterns_modes.yaml`` load, with
+  the variants and reactions that their sources give (the other records of
+  the library: tests/test_library.py);
 - SafeDSE's catalogue files still load, every record with one implicit
   variant in which every role fires;
 - each class of ill-formed mode is rejected with a message that names the
@@ -50,9 +51,9 @@ def rejects(rec: dict, phrase: str) -> str:
 def test_both_records_load() -> None:
     cat = load_catalogue(MODES)
     # `none` is SafeDSE's baseline record, for actors without protection
-    assert cat.ids == ("none", "duplex_standby", "doer_checker_failsafe")
-    assert [p.id for p in cat.patterns if p.has_modes] == ["duplex_standby",
-                                                           "doer_checker_failsafe"]
+    assert cat.ids[:3] == ("none", "duplex_standby", "doer_checker_failsafe")
+    assert [p.id for p in cat.patterns if p.has_modes][:2] == ["duplex_standby",
+                                                               "doer_checker_failsafe"]
     static = load_catalogue(DATA / "patterns.yaml").pattern("none")
     assert cat.pattern("none") == static
 

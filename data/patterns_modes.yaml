@@ -7,6 +7,11 @@
 # modes is not yet part of the static pipeline, which treats every role of a
 # record as always firing (docs/design.md#pattern-templates-with-modes).
 #
+# The library (docs/patterns.md): duplex standby, doer/checker with a fail-safe
+# reaction, triple modular redundancy that degrades to a compared pair, recovery
+# block, dual 2-of-2 with a standby pair, and a degraded fallback channel; each
+# record cites its source.
+#
 # Claims and costs. SIL ranges, covered fault classes and costs follow the
 # conventions of data/patterns.yaml. Where the cited source gives no figure the
 # value is an ASSUMPTION or illustrative, and the comment says so. No record
@@ -86,10 +91,11 @@ patterns:
     placement:
       - {relation: DIFFERENT_FCR, members: [owner, backup],    for: random_hw}
       - {relation: DIFFERENT_FCR, members: [owner, detector],  for: random_hw}
-    # ASSUMPTION: Armoush's entry states no SIL range. [1, 2] puts it with the
-    # other records that detect a fault without a same-SIL cross-check;
-    # Koopman asks for same-SIL redundancy at SIL 3 and 4, which this
-    # pattern's detector does not provide.
+    # ASSUMPTION: Armoush's entry gives recommendations, not a range (Table
+    # 7.3: WR, R, MR, MR for SIL 1 to 4). [1, 2] puts it with the other records
+    # that detect a fault without a same-SIL cross-check; Koopman asks for
+    # same-SIL redundancy at SIL 3 and 4, which this pattern's detector does
+    # not provide.
     achieves_sil: [1, 2]
     covers_faults: [random_hw]       # Armoush, Sec. 7.3: random faults only
     failure_mode: operational        # Armoush, Sec. 7.3: the system keeps operating
@@ -185,3 +191,326 @@ patterns:
       - when_lost: [owner]
         post: {owner: off}            # no takeover; the checker keeps the safe state
         outcome: fail_safe
+
+  # -------------------------------------------------------------------------
+  - id: tmr_two_of_three
+    source:
+      - "Armoush, Design Patterns for Safety-Critical Embedded Systems, PhD thesis, RWTH Aachen University, 2010: Triple Modular Redundancy Pattern, Sec. 7.5 (structure, voter, Table 7.7)"
+      - "IEC 61508-6:2010, Annex B, Figure B.30: the logic of a 2oo3 group is changed to 1oo2 when the first failure is detected"
+      - "Koopman, Safety Architecture Patterns (tutorial slides), Carnegie Mellon University, 2021: Triplex Modular Redundancy (2-of-3)"
+    description: >
+      Three identical channels work in parallel and a voter takes the majority
+      of their results (Armoush, Sec. 7.5): as long as two channels agree the
+      function continues, so a random fault of one channel is masked without
+      losing the input data. The voter produces the pattern's output, so the
+      output survives the loss of any one channel. After the loss of a
+      channel the two that remain can no longer form a majority against a
+      second fault; they are compared, which IEC 61508-6 (Figure B.30) models
+      as changing the logic from 2oo3 to 1oo2 once the first failure is
+      detected. All three channels fire in every iteration, so the switch
+      needs no takeover iteration. The channels are identical, so the pattern
+      does not handle systematic faults. The voter is a single point of
+      failure (Armoush; Koopman); its loss has no reaction here and falls to
+      the loss reaction of the safety specification.
+    components:
+      - {role: replica_2, sil_offset: 0, wcet_type: "<owner>"}
+      - {role: replica_3, sil_offset: 0, wcet_type: "<owner>"}
+      - {role: voter,     sil_offset: 0, wcet_type: "voter_<owner>"}
+    edges:
+      # the voter receives the result of every channel
+      - {from: owner,     to: voter, tokens: 0}
+      - {from: replica_2, to: voter, tokens: 0}
+      - {from: replica_3, to: voter, tokens: 0}
+    input_fanout: [replica_2, replica_3]
+    output_from: voter
+    voter: explicit
+    placement:
+      # Armoush: a single fault affects one channel only
+      - {relation: DIFFERENT_FCR, members: [owner, replica_2, replica_3], for: random_hw}
+      # as nvp_three_version in SafeDSE's explicit-voter catalogue
+      - {relation: DIFFERENT_FCR, members: [owner, voter], for: random_hw}
+    # SafeDSE's convention (Koopman): same-SIL redundancy with voting admits
+    # SIL 3 and 4, as nvp_three_version. Armoush, Table 7.7: WR, R, MR, MR for
+    # SIL 1 to 4.
+    achieves_sil: [3, 4]
+    covers_faults: [random_hw]       # Armoush, Sec. 7.5: random faults only
+    failure_mode: masking            # the majority masks one faulty channel
+    dev_cost_multiplier: {replica_2: 1.0, replica_3: 1.0, voter: 0.4}   # illustrative
+    recurring_cost_units: 4          # three channels and the voter, as nvp_three_version
+    scenarios:
+      - id: SC1
+        text: >
+          A fault of any one channel is masked by the majority of the other
+          two.
+        covers: random_hw
+        tactics: [Voting, Replication Redundancy]
+      - id: SC2
+        text: >
+          A random hardware fault affects at most one channel, because the
+          channels lie in different fault containment regions.
+        covers: random_hw
+        tactics: [Replication Redundancy]
+      - id: SC3
+        text: >
+          After the loss of one channel the remaining two are compared, and
+          a disagreement between them is detected.
+        tactics: [Comparison]
+    tactics: [Replication Redundancy, Voting, Comparison]
+    sdf_compatible: true
+
+    detector: voter
+    variants:
+      default:
+        nominal: {}                   # all three channels and the voter fire
+    reactions:                        # no takeover iteration: the others already run
+      - when_lost: [owner]
+        post: {owner: off}
+        outcome: operational
+      - when_lost: [replica_2]
+        post: {replica_2: off}
+        outcome: operational
+      - when_lost: [replica_3]
+        post: {replica_3: off}
+        outcome: operational
+
+  # -------------------------------------------------------------------------
+  - id: recovery_block
+    source:
+      - "Armoush, Design Patterns for Safety-Critical Embedded Systems, PhD thesis, RWTH Aachen University, 2010: Recovery Block Pattern, Sec. 8.6 (structure, checkpoint recovery, acceptance test, costs, Table 8.5)"
+    description: >
+      A primary version and an independently developed alternate version of
+      the same specification, with an acceptance test that checks the result
+      (Armoush, Sec. 8.6). Only one version runs at a time: the primary runs
+      and its result is tested; if the test fails, the state is restored from
+      the checkpoint and the alternate runs and is tested. The acceptance
+      test produces the pattern's output. The pattern is modelled under the
+      single permanent fault: the loss of the primary version (fault unit
+      `node`) is permanent, the iteration after its detection runs the
+      checkpoint recovery and the alternate (WCET key `recovery_<owner>`), and
+      from then on the alternate runs. The per-execution reading, in which the
+      primary runs again in the next iteration, is not an absorbing mode; its
+      worst-case timing is the `unrestricted` hypothesis, under which the
+      recovery iteration may recur. Armoush's normal recovery block runs the
+      versions serially on one unit, so the record has no placement relation;
+      its diversity lies in the development of the versions.
+    components:
+      - {role: alternate,       sil_offset: 0, wcet_type: "alternate_<owner>"}
+      - {role: acceptance_test, sil_offset: 0, wcet_type: "acceptance_<owner>"}
+    edges:
+      # the acceptance test receives the result of the version that runs
+      - {from: owner,     to: acceptance_test, tokens: 0}
+      - {from: alternate, to: acceptance_test, tokens: 0}
+    input_fanout: [alternate]
+    output_from: acceptance_test
+    voter: explicit
+    placement: []                    # Armoush: versions run serially on one hardware unit
+    # ASSUMPTION, SafeDSE's convention (Koopman): detection by a check, without
+    # same-SIL redundancy, admits SIL 1 and 2, as the doer/checker records.
+    # Armoush, Table 8.5: R, R, R, HR for SIL 1 to 4.
+    achieves_sil: [1, 2]
+    covers_faults: [systematic_sw]   # Armoush, Sec. 8.6: a software pattern against design faults
+    failure_mode: operational        # the alternate continues the function
+    dev_cost_multiplier: {alternate: 0.8, acceptance_test: 0.4}  # alternate: Armoush, Sec. 8.6 (75-80% of a version); acceptance test illustrative
+    recurring_cost_units: 1          # Armoush, Sec. 8.6: no extra hardware for the serial scheme
+    scenarios:
+      - id: SC1
+        text: >
+          An erroneous result of the primary version is detected by the
+          acceptance test.
+        tactics: [Sanity Check]
+      - id: SC2
+        text: >
+          After a detected fault the state is restored and the independently
+          developed alternate version delivers the result.
+        covers: systematic_sw
+        tactics: [Diverse Redundancy, Repair]
+    tactics: [Diverse Redundancy, Sanity Check, Repair]
+    sdf_compatible: true
+
+    detector: acceptance_test
+    variants:
+      default:
+        nominal: {alternate: off}     # only the primary runs
+    reactions:
+      - when_lost: [owner]
+        # checkpoint recovery and the alternate, then the acceptance test
+        transition: {owner: off, alternate: {wcet_type: "recovery_<owner>"}}
+        post: {owner: off, alternate: on}
+        outcome: operational
+
+  # -------------------------------------------------------------------------
+  - id: dual_two_of_two_standby
+    source:
+      - "Koopman, Safety Architecture Patterns (tutorial slides), Carnegie Mellon University, 2021: Dual Two Channel (Dual 2-of-2), fail operational via hot standby"
+    description: >
+      Two 2-of-2 pairs of cross-checked channels on four processors (Koopman).
+      The primary pair, the owner and primary_b, delivers the result; the
+      standby pair, standby_a and standby_b, is ready to take over. A pair
+      whose channels disagree fails silent and the other pair continues, so
+      the function as a whole is fail operational. A selector, the role that
+      produces the pattern's output, passes the primary pair's result and
+      switches to the standby pair once the primary pair has failed; it stands
+      for Koopman's rule that the standby does not place data on the output
+      until the primary is signalled failed. Hot: the standby pair runs in
+      every iteration (Koopman). Cold: the standby pair is off until it is
+      needed and its takeover iteration runs with `takeover_<owner>`. The loss
+      of a standby channel takes the standby pair out and the primary pair
+      continues. The selector is a single point of failure; its loss, and the
+      loss of two channels on one unit, fall to the loss reaction of the
+      safety specification.
+    components:
+      - {role: primary_b, sil_offset: 0, wcet_type: "<owner>"}
+      - {role: standby_a, sil_offset: 0, wcet_type: "<owner>"}
+      - {role: standby_b, sil_offset: 0, wcet_type: "<owner>"}
+      - {role: selector,  sil_offset: 0, wcet_type: "selector_<owner>"}
+    edges:
+      - {from: owner,     to: primary_b, tokens: 0}    # primary pair compares
+      - {from: primary_b, to: owner,     tokens: 1}
+      - {from: standby_a, to: standby_b, tokens: 0}    # standby pair compares
+      - {from: standby_b, to: standby_a, tokens: 1}
+      - {from: owner,     to: selector,  tokens: 0}    # each pair's result
+      - {from: standby_a, to: selector,  tokens: 0}
+    input_fanout: [primary_b, standby_a, standby_b]
+    output_from: selector
+    voter: explicit
+    placement:
+      # Koopman: four processors, so a random fault takes one channel
+      - {relation: DIFFERENT_FCR, members: [owner, primary_b, standby_a, standby_b], for: random_hw}
+      - {relation: DIFFERENT_FCR, members: [owner, selector], for: random_hw}
+    achieves_sil: [3, 4]             # Koopman: suitable for life-critical SIL (3, 4)
+    covers_faults: [random_hw]
+    failure_mode: operational        # Koopman: fails operational
+    dev_cost_multiplier: {primary_b: 1.0, standby_a: 1.0, standby_b: 1.0, selector: 0.4}  # illustrative
+    recurring_cost_units: 5          # four channels and the selector; illustrative
+    scenarios:
+      - id: SC1
+        text: >
+          A fault in a channel is detected as a disagreement within its pair,
+          and that pair fails silent.
+        tactics: [Comparison]
+      - id: SC2
+        text: >
+          A random hardware fault affects at most one of the four channels.
+        covers: random_hw
+        tactics: [Replication Redundancy]
+      - id: SC3
+        text: >
+          The function remains available after the primary pair has failed
+          silent, because the selector switches to the standby pair.
+        tactics: [Repair, Override]
+    tactics: [Replication Redundancy, Comparison, Repair, Override]
+    sdf_compatible: true
+
+    detector: selector
+    variants:
+      hot:
+        nominal: {}                   # both pairs fire (Koopman: hot standby)
+        reactions:                    # the standby pair already runs: no takeover iteration
+          - when_lost: [owner]
+            post: {owner: off, primary_b: off}
+            outcome: operational
+          - when_lost: [primary_b]
+            post: {owner: off, primary_b: off}
+            outcome: operational
+          - when_lost: [standby_a]
+            post: {standby_a: off, standby_b: off}
+            outcome: operational
+          - when_lost: [standby_b]
+            post: {standby_a: off, standby_b: off}
+            outcome: operational
+      cold:
+        nominal: {standby_a: off, standby_b: off}
+    reactions:                        # cold: the standby pair needs a takeover iteration
+      - when_lost: [owner]
+        transition: {owner: off, primary_b: off, standby_a: {wcet_type: "takeover_<owner>"},
+                     standby_b: {wcet_type: "takeover_<owner>"}}
+        post: {owner: off, primary_b: off}
+        outcome: operational
+      - when_lost: [primary_b]
+        transition: {owner: off, primary_b: off, standby_a: {wcet_type: "takeover_<owner>"},
+                     standby_b: {wcet_type: "takeover_<owner>"}}
+        post: {owner: off, primary_b: off}
+        outcome: operational
+      - when_lost: [standby_a]
+        post: {standby_a: off, standby_b: off}
+        outcome: operational
+      - when_lost: [standby_b]
+        post: {standby_a: off, standby_b: off}
+        outcome: operational
+
+  # -------------------------------------------------------------------------
+  - id: degraded_fallback
+    source:
+      - "Armoush, Design Patterns for Safety-Critical Embedded Systems, PhD thesis, RWTH Aachen University, 2010: Safety Executive Pattern, Sec. 7.10 (fail-safe processing channel; graceful degradation, Table 7.15)"
+      - "Preschern, Kajtazovic and Kreiner, Building a Safety Architecture Pattern System, EuroPLoP 2015: Degradation tactic (IEC 61508-7 C.3.8, degraded function limitation)"
+    description: >
+      An actuation channel (the owner), a fallback channel that provides a
+      reduced function, and an executive that monitors the actuation channel
+      and switches to the fallback when it fails (Armoush, Sec. 7.10: the
+      safety executive delegates to a fail-safe processing channel when the
+      system has no fail-safe state). The executive merges Armoush's watchdog
+      and safety executive into one role; it produces the pattern's output.
+      After the switch the system maintains only its core function, the
+      Degradation tactic of Preschern et al., so the outcome is `degraded` and
+      the application's degraded period bound applies. Hot: the fallback runs
+      in every iteration. Cold: it is off until it is needed and its first
+      iteration runs with `fallback_takeover_<owner>`. The loss of the
+      fallback or of the executive has no reaction here and falls to the loss
+      reaction of the safety specification.
+    components:
+      - {role: fallback,  sil_offset: 0, wcet_type: "fallback_<owner>"}
+      - {role: executive, sil_offset: 0, wcet_type: "executive_<owner>"}
+    edges:
+      # the executive receives the result of every channel that fires
+      - {from: owner,    to: executive, tokens: 0}
+      - {from: fallback, to: executive, tokens: 0}
+    input_fanout: [fallback]
+    output_from: executive
+    voter: explicit
+    placement:
+      - {relation: DIFFERENT_FCR, members: [owner, fallback],  for: random_hw}
+      - {relation: DIFFERENT_FCR, members: [owner, executive], for: random_hw}
+    # ASSUMPTION, SafeDSE's convention (Koopman): detection without same-SIL
+    # redundancy admits SIL 1 and 2. Armoush, Table 7.16: WR, R, R, R for SIL 1
+    # to 4.
+    achieves_sil: [1, 2]
+    covers_faults: [random_hw]
+    failure_mode: operational        # a reduced function continues
+    dev_cost_multiplier: {fallback: 0.5, executive: 0.4}   # illustrative
+    recurring_cost_units: 3                               # illustrative
+    scenarios:
+      - id: SC1
+        text: >
+          A failure of the actuation channel is detected by the executive.
+        tactics: [Condition Monitoring]
+      - id: SC2
+        text: >
+          After the failure the fallback channel maintains the core function
+          with reduced functionality.
+        covers: random_hw
+        tactics: [Degradation]
+      - id: SC3
+        text: >
+          A random hardware fault of the actuation channel does not affect
+          the fallback or the executive, because they lie in other fault
+          containment regions.
+        covers: random_hw
+        tactics: [Replication Redundancy]
+    tactics: [Condition Monitoring, Degradation, Replication Redundancy]
+    sdf_compatible: true
+
+    detector: executive
+    variants:
+      hot:
+        nominal: {fallback: on}
+        reactions:                    # the fallback already runs: no takeover iteration
+          - when_lost: [owner]
+            post: {owner: off, fallback: on}
+            outcome: degraded
+      cold:
+        nominal: {fallback: off}
+    reactions:                        # cold: one iteration to start the fallback
+      - when_lost: [owner]
+        transition: {owner: off, fallback: {wcet_type: "fallback_takeover_<owner>"}}
+        post: {owner: off, fallback: on}
+        outcome: degraded

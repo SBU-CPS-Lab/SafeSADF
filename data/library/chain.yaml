@@ -1,0 +1,8 @@
+# The reference chain Src -> P -> K of the pattern library (docs/patterns.md),
+# with the pattern templates with modes. P is the actor that a pattern protects.
+applications: [chain.sdf.xml]
+platform: ../modes/platform.xml
+wcet: WCETs.xml
+constraints: desConst.xml
+safety: safety.xml
+patterns: ../patterns_modes.yaml

@@ -43,7 +43,8 @@ genome within bounds into a design that the checker accepts, and the search
 (`safesadf search`): NSGA-II over that genome with operators per gene block,
 evaluation in worker processes, result files, and every reported design
 re-validated by the checker; it finds SafeDSE's total-cost optima of two
-instances. Pattern templates with operating modes (`data/patterns_modes.yaml`)
+instances. Pattern templates with operating modes, a library of six with
+their sources (`data/patterns_modes.yaml`, [docs/patterns.md](docs/patterns.md)),
 are composed into the health scenarios of a design under the single-fault
 hypothesis (`safesadf.patterns.modes`); the throughput of every mode is
 analysed against per-mode bounds, and the takeover latency of every
@@ -86,6 +87,7 @@ print(f"{timing.period['run']:.4f}")     # 6.0000; SDF3 reports six significant 
 | [docs/architecture.md](docs/architecture.md) | packages, responsibilities and interfaces, implemented and planned |
 | [docs/design.md](docs/design.md) | design decisions and their reasons, assumptions, limitations |
 | [docs/inputs.md](docs/inputs.md) | input formats: what is reused from SafeDSE and what is added for modes |
+| [docs/patterns.md](docs/patterns.md) | the pattern library: structure, modes, reactions and source of every pattern |
 | [docs/usage.md](docs/usage.md) | installation, the SDF3 build, the Python interface, tests |
 | [docs/development.md](docs/development.md) | rules for contributors |
 

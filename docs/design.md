@@ -31,6 +31,8 @@ Contents
   - [Cost profiles](#cost-profiles)
 - [Patterns](#patterns)
   - [Pattern catalogue](#pattern-catalogue)
+  - [Pattern templates with modes](#pattern-templates-with-modes)
+  - [Pattern library](#pattern-library)
   - [Guarded superposition](#guarded-superposition)
   - [Admissible patterns](#admissible-patterns)
   - [Names of pattern components](#names-of-pattern-components)
@@ -862,7 +864,8 @@ without touching code.
   reader accepts the booleans and the strings, so that a template can be
   written as the research notation has it.
 
-The records of `data/patterns_modes.yaml`:
+The records of `data/patterns_modes.yaml` that the schema was first written
+for (the whole library: [Pattern library](#pattern-library)):
 
 | Record | Variants | Reactions | Source |
 |---|---|---|---|
@@ -871,8 +874,9 @@ The records of `data/patterns_modes.yaml`:
 | `doer_checker_failsafe` | `default` | loss of the owner: absorbing fail-safe mode without the doer; outcome fail_safe | Koopman: Low SIL Doer/Checker Pair; the checker implements the failsafes |
 
 Two numbers in the records are assumptions and say so in the file: the SIL
-range 1 to 2 of the duplex (Armoush's entry states none), and the costs of the
-duplex's components. The structure of `doer_checker_failsafe` is that of
+range 1 to 2 of the duplex (Armoush's entry gives recommendations per SIL,
+WR, R, MR, MR in his Table 7.3, not a range), and the costs of the duplex's
+components. The structure of `doer_checker_failsafe` is that of
 `low_sil_doer_checker` in SafeDSE's catalogue, and so are its placement and
 claims. The loss of the standby channel has no reaction in the duplex: the
 actor then follows the loss reaction of the safety specification, which is
@@ -889,6 +893,79 @@ catalogue apart for the same kind of reason
 ([Pattern catalogue](#pattern-catalogue)). The WCET tables of SafeDSE's
 instances have no entries for the duplex's keys, so the duplex would be
 dropped by admissibility there; the file keeps that from depending on them.
+
+### Pattern library
+
+*Implemented* (`data/patterns_modes.yaml`, [patterns.md](patterns.md),
+`tests/test_library.py`). Six patterns with modes, each with its source,
+besides SafeDSE's `none`: duplex standby (hot, warm, cold), doer/checker with
+a fail-safe reaction, triple modular redundancy that degrades to a compared
+pair, recovery block, dual 2-of-2 with a hot or cold standby pair, and a
+degraded fallback channel. Together they cover each kind of mode of
+[Pattern modes as scenarios](#pattern-modes-as-scenarios): standby with
+full, reduced or no activity, takeover, masking without a takeover,
+fail-safe, and degraded operation. They are written in the schema as it
+stands; none needed a change to it.
+
+- **One file with the two first records.** The library extends
+  `data/patterns_modes.yaml` rather than `data/patterns.yaml`, for the
+  reasons of [Pattern templates with modes](#pattern-templates-with-modes):
+  that file is SafeDSE's, the static tests pin it, and the static pipeline
+  would offer a template there as a pattern whose roles always fire.
+- **A reference problem of its own** (`data/library/`): the chain
+  `Src -> P -> K` with a WCET table that has every key the records select.
+  `data/modes/` stays as it is, because the health-scenario and latency tests
+  pin its values. The table's keys for the new records are absent from
+  `data/modes/WCETs.xml`, so the new records are not admissible there, and the
+  component slots and scenario names of those tests do not change. The test
+  sets the SIL and the fault model of `P` per pattern, and takes two layouts:
+  one core with node units, where a period is the sum of what fires (a rule
+  independent of the composition), and one card per role with card units,
+  where every placement relation holds.
+- **SIL ranges** follow SafeDSE's convention, after Koopman. Same-SIL
+  redundancy that votes or cross-checks admits SIL 3 and 4 (TMR, dual 2-of-2);
+  detection without it admits SIL 1 and 2 (duplex, doer/checker, recovery
+  block, degraded fallback). Armoush's tables give recommendations per SIL
+  (from weakly recommended to highly recommended), not admissibility, so
+  they are quoted beside the range and not used as it. Where a range is not
+  Koopman's own, the record marks it as an assumption.
+- **Degraded fallback, not actor shedding.** A degraded mode that sheds a
+  low-criticality actor cannot be a pattern: a reaction switches only the
+  roles of its own pattern, and the actor to shed is another one. Shedding an
+  actor is the `drop` loss reaction ([Loss reactions](#loss-reactions)), and
+  it frees capacity for another actor only once recovery bindings can move
+  work onto the freed core. The degraded mode of the library is therefore a
+  fallback channel with a reduced function (Armoush's Safety Executive with
+  its fail-safe processing channel; the Degradation tactic of Preschern et
+  al.). Its outcome is `degraded`, so `degraded_period` bounds it.
+- **Recovery block under a permanent fault.** The composition has absorbing
+  post-fault modes only. The recovery block is modelled as the permanent loss
+  of the primary version (fault unit `node`, fault model `systematic_sw`): one
+  recovery iteration with `recovery_<owner>`, then the alternate. The
+  per-execution reading, in which the primary runs again after a failed
+  test, is not absorbing. Its worst-case timing is the `unrestricted`
+  hypothesis, in which the recovery iteration may follow any iteration
+  (on the reference chain: 1/20 instead of 1/16). Its probabilities belong to
+  the risk figure. A kind of scenario that recurs within one health mode
+  would be a change of the composition, and nothing else needs it yet.
+- **Explicit output roles.** Every pattern that keeps operating after the
+  loss of its owner has a role that produces the output: the duplex's
+  detector, TMR's voter, the recovery block's acceptance test, the dual
+  2-of-2's selector, the fallback's executive. Koopman's dual 2-of-2 has no
+  selector. There each pair drives the output and the standby holds its data
+  back until the primary pair has failed. The selector models that switch, at
+  the price of one more single point of failure, in the same way as the
+  duplex's detector.
+- **Losses without a reaction.** The records react to the loss of one role.
+  The loss of a detector, voter, selector or executive, and the loss of two
+  roles on one unit, follow the loss reaction of the safety specification,
+  which stops the application by default. Reactions for them would be
+  modelling choices that the sources do not make. The placement relations
+  keep the channels apart (the dual 2-of-2 over all four, as Koopman's four
+  processors), so a single fault takes one channel at most.
+- **The two first records are unchanged**, so the values that earlier tests
+  pin stay as they are. The comment on the duplex's SIL range is corrected
+  (see above).
 
 ### Guarded superposition
 
@@ -1751,6 +1828,10 @@ reason as above.
   other fault units than the binding it came from. The random designs of the
   tests avoid this case; recovery bindings will need a binding of their own
   in the design.
+- Pattern modes are absorbing after a single permanent fault. A
+  per-execution recovery (the recovery block's retry) has its worst case only
+  under the `unrestricted` hypothesis, and a reaction cannot shed another
+  actor ([Pattern library](#pattern-library)).
 - Every role of a pattern carries the actor's required SIL; `sil_offset`
   (a doer developed below its checker's SIL) is not used yet.
 - The per-component development multipliers of the catalogue are not priced

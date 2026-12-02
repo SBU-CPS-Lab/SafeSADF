@@ -53,6 +53,7 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_catalogue.py tests/test_superpose.py   # pattern catalogue; superposition
 .venv/bin/pytest tests/test_modes_schema.py   # pattern templates with modes
 .venv/bin/pytest tests/test_health_scenarios.py   # health scenarios and per-mode timing
+.venv/bin/pytest tests/test_library.py   # the pattern library on its reference chain
 .venv/bin/pytest tests/test_static_optima.py tests/test_cost.py     # static evaluation; cost terms
 .venv/bin/pytest tests/test_check.py         # independent checker
 .venv/bin/pytest tests/test_decoder.py       # genome layout and decoder (about 2 minutes)
@@ -299,6 +300,14 @@ specification and the constraints
 ([inputs.md](inputs.md#fault-units-loss-reactions-and-per-mode-bounds)).
 `hypothesis="unrestricted"` lets every scenario follow every other; it gives
 1/29 here, because the takeover may then repeat.
+
+The other patterns of the library ([patterns.md](patterns.md)) are used the
+same way. Their reference problem is `data/library/chain.yaml`: a chain
+`Src -> P -> K` whose WCET table has every key the library selects for `P`.
+A pattern is admissible for `P` only at a SIL and under a fault model that it
+claims (SIL 3 for TMR and the dual 2-of-2, `systematic_sw` for the recovery
+block). `tests/test_library.py` sets them per pattern and builds each design
+as above.
 
 ### Decoding a genome
 

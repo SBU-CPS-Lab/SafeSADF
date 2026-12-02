@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Execution times of the reference chain Src -> P -> K of the pattern library
+     (docs/patterns.md), with every key that the records of
+     data/patterns_modes.yaml select for the protected actor P. All values are
+     illustrative. Src, K, P, detector_P, standby_P, takeover_P and checker_P
+     are those of data/modes/WCETs.xml. -->
+<WCET_table>
+  <mapping task_type="Src"><wcet processor="default" mode="default" wcet="1"/></mapping>
+  <mapping task_type="K"><wcet processor="default" mode="default" wcet="1"/></mapping>
+  <!-- the protected function; also the replicas and standby channels (key <owner>) -->
+  <mapping task_type="P"><wcet processor="default" mode="default" wcet="10"/></mapping>
+  <!-- duplex standby: detector, warm spare in its idle state, spare in its takeover
+       iteration (start-up, state restore and computation); dual 2-of-2 uses the
+       takeover key for each standby channel -->
+  <mapping task_type="detector_P"><wcet processor="default" mode="default" wcet="2"/></mapping>
+  <mapping task_type="standby_P"><wcet processor="default" mode="default" wcet="3"/></mapping>
+  <mapping task_type="takeover_P"><wcet processor="default" mode="default" wcet="25"/></mapping>
+  <!-- doer/checker -->
+  <mapping task_type="checker_P"><wcet processor="default" mode="default" wcet="3"/></mapping>
+  <!-- triple modular redundancy: the majority voter -->
+  <mapping task_type="voter_P"><wcet processor="default" mode="default" wcet="2"/></mapping>
+  <!-- recovery block: alternate version, acceptance test, and the recovery
+       iteration (checkpoint restore and the alternate) -->
+  <mapping task_type="alternate_P"><wcet processor="default" mode="default" wcet="12"/></mapping>
+  <mapping task_type="acceptance_P"><wcet processor="default" mode="default" wcet="2"/></mapping>
+  <mapping task_type="recovery_P"><wcet processor="default" mode="default" wcet="16"/></mapping>
+  <!-- dual 2-of-2: the output selector -->
+  <mapping task_type="selector_P"><wcet processor="default" mode="default" wcet="1"/></mapping>
+  <!-- degraded fallback: the reduced function, its first iteration, the executive -->
+  <mapping task_type="fallback_P"><wcet processor="default" mode="default" wcet="4"/></mapping>
+  <mapping task_type="fallback_takeover_P"><wcet processor="default" mode="default" wcet="6"/></mapping>
+  <mapping task_type="executive_P"><wcet processor="default" mode="default" wcet="2"/></mapping>
+</WCET_table>

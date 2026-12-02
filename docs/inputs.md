@@ -289,7 +289,7 @@ and will deadlock; add tokens to one of its edges`.
 | Design constraints | `period` per application | `degraded_period`, `fail_safe_period`, `process_safety_time` ([below](#fault-units-loss-reactions-and-per-mode-bounds)) |
 | Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | the fault unit and the loss reaction per actor ([below](#fault-units-loss-reactions-and-per-mode-bounds)); planned: coverage and common-cause factor |
 | Cost model | `cost_model.xml` with its sourced profiles | none |
-| Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` ([below](#pattern-template-with-modes)); two records with modes in `data/patterns_modes.yaml`, with SafeDSE's `none` |
+| Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` ([below](#pattern-template-with-modes)); the library of six records with modes in `data/patterns_modes.yaml`, with SafeDSE's `none` ([patterns.md](patterns.md)) |
 | Not reused | latency constraints, tactic table, MiniZinc instances, safety-argument generation | |
 
 ## Fault units, loss reactions and per-mode bounds
@@ -331,10 +331,12 @@ application's output.
 ## Pattern template with modes
 
 A template is a SafeDSE pattern record plus three keys. `load_catalogue` reads
-it, with the same strict keys as every record. The two records in
-`data/patterns_modes.yaml` are `duplex_standby` (hot, warm and cold standby)
-and `doer_checker_failsafe`; the example below shortens the first. Names and
-values in the example are illustrative.
+it, with the same strict keys as every record. The library in
+`data/patterns_modes.yaml` has six: `duplex_standby` (hot, warm and cold
+standby), `doer_checker_failsafe`, `tmr_two_of_three`, `recovery_block`,
+`dual_two_of_two_standby` and `degraded_fallback`, each described with its
+source in [patterns.md](patterns.md). The example below shortens the first.
+Names and values in the example are illustrative.
 
 ```yaml
 - id: duplex_standby

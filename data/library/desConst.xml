@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Period bounds, illustrative. `period` bounds the nominal and operational
+     modes; degraded_period bounds the mode after the degraded fallback's switch. -->
+<designConstraints>
+  <constraint app_name="chain" period="40" degraded_period="40"/>
+</designConstraints>

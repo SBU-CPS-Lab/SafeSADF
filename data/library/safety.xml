@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- P needs a pattern (SIL 2 is above the ceiling of `none`); Src and K do not.
+     The tests of the library set the SIL, the fault model and the fault unit
+     per pattern. The SILs are illustrative. -->
+<safety fault_model="random_hw">
+  <default sil="0"/>
+  <actor name="P" sil="2"/>
+</safety>
