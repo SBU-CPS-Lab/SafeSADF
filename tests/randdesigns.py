@@ -18,6 +18,7 @@ tests that compare the evaluator with the checker need no SDF3.
 from __future__ import annotations
 
 import random
+from fractions import Fraction
 
 from randmodels import random_order, to_plain
 from safesadf.check import maxplus as mp
@@ -36,6 +37,11 @@ class ExactBackend:
 
     def throughput(self, model) -> float:
         return float(mp.throughput(to_plain(model)))
+
+    def latency(self, model, sequence, period, output) -> float:
+        seq = {"repeat": sequence.repeat, "then": list(sequence.then),
+               "forever": sequence.forever}
+        return float(mp.latency(to_plain(model), seq, Fraction(period), output))
 
 
 class _Retry(Exception):

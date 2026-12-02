@@ -29,6 +29,10 @@ and the post-fault scenario is absorbing; ``unrestricted`` lets every health
 scenario follow every other, the case without a fault hypothesis. The machine
 is the synchronous product with each application's own state machine, which
 for an SDF application has one state.
+
+For the takeover latency (docs/design.md#takeover-latency) the composition
+also records, per unit, the applications whose output in the iteration in
+which the fault occurs is lost, and every application's output nodes.
 """
 from __future__ import annotations
 
@@ -159,17 +163,21 @@ class HealthScenario:
     the superposed graph, standing for all its firing copies) to the WCET key
     of its execution time in this scenario. ``modes`` maps every application
     that runs to the service it delivers (:data:`SERVICES`, or ``takeover``);
-    an application that has stopped is absent.
+    an application that has stopped is absent. ``lost`` (set on a unit's
+    scenarios only) holds the running applications whose output in the
+    iteration in which the unit fails is lost (docs/design.md#takeover-latency).
     """
     name: str
     kind: str
     unit: str | None
     firing: Mapping[str, str]
     modes: Mapping[str, str]
+    lost: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "firing", MappingProxyType(dict(self.firing)))
         object.__setattr__(self, "modes", MappingProxyType(dict(self.modes)))
+        object.__setattr__(self, "lost", frozenset(self.lost))
 
 
 @dataclass(frozen=True)
@@ -179,6 +187,9 @@ class HealthModel:
     ``graphs`` maps every application, in problem order, to the unfolded
     graph of its chosen patterns (every role present); ``copies`` maps every
     node of those graphs (``app.node``) to its firing copies (``app.copy``).
+    ``outputs`` maps every application to the nodes that produce its output:
+    per sink actor of the application graph, the node of its pattern's
+    ``output_from`` role (the actor itself without a pattern).
     """
     scenarios: tuple[HealthScenario, ...]
     machine: StateMachine
@@ -186,6 +197,7 @@ class HealthModel:
     hypothesis: str
     graphs: Mapping[str, HsdfGraph]
     copies: Mapping[str, tuple[str, ...]]
+    outputs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     _by_name: Mapping[str, HealthScenario] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -194,6 +206,8 @@ class HealthModel:
         object.__setattr__(self, "graphs", MappingProxyType(dict(self.graphs)))
         object.__setattr__(self, "copies", MappingProxyType(
             {n: tuple(c) for n, c in self.copies.items()}))
+        object.__setattr__(self, "outputs", MappingProxyType(
+            {a: tuple(n) for a, n in self.outputs.items()}))
         object.__setattr__(self, "_by_name",
                            MappingProxyType({s.name: s for s in self.scenarios}))
 
@@ -250,6 +264,23 @@ class _Actor:
     def off(self) -> LocalMode:
         return LocalMode({role: OFF for role in self.nodes})
 
+    @property
+    def output_role(self) -> str:
+        """The role that produces the actor's output."""
+        return OWNER if self.pattern is None else self.pattern.output_from
+
+    def keeps_output(self, reaction: Reaction, lost: frozenset[str]) -> bool:
+        """Whether the output of the iteration in which the roles ``lost``
+        fail is still correct under ``reaction`` (docs/design.md#takeover-latency):
+        the reaction has no takeover iteration, the output role survives, and
+        every role that fires after the loss already fired in the nominal mode
+        with the same execution time, so the iteration of the fault has
+        computed what the post-fault mode computes."""
+        if reaction.transition is not None or self.output_role in lost:
+            return False
+        after = self.firing(reaction.post).items()
+        return set(after) <= set(self.firing(self.nominal()).items())
+
     def firing(self, mode: LocalMode) -> dict[str, str]:
         """The nodes that fire in ``mode`` and their WCET keys."""
         out: dict[str, str] = {}
@@ -269,6 +300,7 @@ class _Reacting:
     post: LocalMode
     outcome: str
     has_transition: bool
+    keeps_output: bool = False
 
 
 def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
@@ -322,8 +354,13 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
     if any(name != parts[name][0] for name in machine.states):
         raise AssertionError("one-state application machines must keep the health names")
 
+    outputs: dict[str, list[str]] = {app: [] for app in apps}
+    for a in actors:
+        if a.name in problem.application(a.app).sinks:
+            outputs[a.app].append(f"{a.app}.{a.nodes[a.output_role]}")
     model = HealthModel(tuple(s for s in scenarios if s.name in machine.transitions), machine,
-                        units, hypothesis, graphs, copies)
+                        units, hypothesis, graphs, copies,
+                        {app: tuple(nodes) for app, nodes in outputs.items()})
     for s in model.scenarios:
         missing = sorted(c for c in model.firing_copies(s.name) if c not in binding)
         if missing:
@@ -521,11 +558,16 @@ def _unit_scenarios(problem: Problem, actors: Sequence[_Actor], apps: Sequence[s
         match = next((r for r in a.reactions() if frozenset(r.when_lost) == lost), None)
         if match is not None:
             reacting[a.qualified] = _Reacting(match.transition or match.post, match.post,
-                                              match.outcome, match.transition is not None)
+                                              match.outcome, match.transition is not None,
+                                              a.keeps_output(match, lost))
         elif problem.loss_reaction(a.app, a.name) == "fail_safe":
             stopped.add(a.app)
         else:                                               # drop
             reacting[a.qualified] = _Reacting(a.off(), a.off(), "degraded", False)
+
+    # An application loses the output of the iteration of the fault unless
+    # every affected actor of it keeps its output (a drop never does).
+    lost_output = {split_node(q)[0] for q, r in reacting.items() if not r.keeps_output}
 
     def scenario(name: str, kind: str, phase: str) -> HealthScenario:
         firing: dict[str, str] = {}
@@ -549,7 +591,8 @@ def _unit_scenarios(problem: Problem, actors: Sequence[_Actor], apps: Sequence[s
                 modes[app] = TAKEOVER
             else:
                 modes[app] = max((r.outcome for r in mine_r), key=SERVICES.index)
-        return HealthScenario(name, kind, unit.name, firing, modes)
+        return HealthScenario(name, kind, unit.name, firing, modes,
+                              lost_output & set(modes))
 
     post = scenario(f"post_{unit.name}", POST, "post")
     if not post.modes:

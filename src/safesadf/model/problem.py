@@ -89,6 +89,11 @@ class Problem:
         (docs/design.md#per-mode-timing); ``None``: unconstrained."""
         return self.constraints.period_bound(app, mode)
 
+    def process_safety_time(self, app: str) -> int | None:
+        """The bound on the takeover latency of an application
+        (docs/design.md#takeover-latency); ``None``: unconstrained."""
+        return self.constraints.pst(app)
+
     @property
     def cost_profile(self) -> CostProfile | None:
         """The profile that prices development: the one the safety
@@ -180,6 +185,12 @@ class Problem:
         if named and not named & have:
             raise InputError(f"{self._src('constraints')}: names {sorted(named)}, "
                              f"none of which is an application of this problem {sorted(have)}")
+        # The takeover latency is measured at the application's sinks.
+        for g in self.applications:
+            if self.constraints.pst(g.name) is not None and not g.sinks:
+                raise InputError(f"{self._src('constraints')}: application {g.name!r} has a "
+                                 f"process_safety_time but no sink actor (every actor has a "
+                                 f"channel to another), so its output time is not defined")
 
     def _check_wcet(self, graph: SdfGraph, actor: SdfActor) -> None:
         key = self.wcet.key_for(actor.name, actor.type)

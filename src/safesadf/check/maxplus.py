@@ -41,6 +41,19 @@ Semantics (the same as SDF3's max-plus automaton):
 
 The maximum cycle mean is computed by Karp's algorithm on each strongly
 connected component, in exact arithmetic.
+
+Latency (:func:`latency`, docs/design.md#takeover-latency), with SDF3's
+semantics for ``--algo latency-regex``: the firings of one output actor are
+numbered from 0 over a scenario sequence; with every initial token available
+at time 0, the latency relative to a reference period ``mu`` is the largest
+difference between the completion of output ``k`` and ``k * mu``, over every
+sequence of the set ``repeat* then forever^omega``. Each scenario contributes
+its token matrix ``M`` and the completion vectors of its output firings.
+Subtracting ``n * mu`` from ``M`` for a scenario with ``n`` outputs keeps the
+token times relative to the reference; the supremum over any number of
+repetitions of a scenario then exists exactly when that normalised matrix has
+no cycle of positive weight, that is when the scenario's period is at most
+``n * mu``.
 """
 from __future__ import annotations
 
@@ -65,6 +78,11 @@ class Deadlock(RuntimeError):
 
 class Unbounded(ValueError):
     """The model has no cycle of positive weight, so its throughput has no bound."""
+
+
+class Undefined(ValueError):
+    """The latency has no bound: a scenario that repeats has a period above its
+    number of outputs times the reference period."""
 
 
 # --------------------------------------------------------------------------
@@ -190,17 +208,25 @@ def _max(a: Vector, b: Vector) -> Vector:
 
 
 def _matrix(name: str, actors: Mapping[str, Value], channels: list[_Channel]) -> Matrix:
+    return _iteration(name, actors, channels)[0]
+
+
+def _iteration(name: str, actors: Mapping[str, Value], channels: list[_Channel],
+               output: str | None = None) -> tuple[Matrix, list[Vector]]:
+    """The scenario's matrix, and the completion vector of every firing of
+    ``output`` in firing order."""
     q = _repetition_vector(name, actors, channels)
     queues: list[deque[Vector]] = [deque({t: 0} for t in c.tokens) for c in channels]
     inputs: dict[str, list[tuple[int, int]]] = {a: [] for a in actors}
-    outputs: dict[str, list[tuple[int, int]]] = {a: [] for a in actors}
+    produce: dict[str, list[tuple[int, int]]] = {a: [] for a in actors}
     for i, c in enumerate(channels):
         inputs[c.dst].append((i, c.cons))
-        outputs[c.src].append((i, c.prod))
+        produce[c.src].append((i, c.prod))
 
     def enabled(a: str) -> bool:
         return all(len(queues[i]) >= n for i, n in inputs[a])
 
+    outputs: list[Vector] = []
     remaining = dict(q)
     while any(remaining.values()):
         fired = False
@@ -211,7 +237,9 @@ def _matrix(name: str, actors: Mapping[str, Value], channels: list[_Channel]) ->
                     for _ in range(n):
                         start = _max(start, queues[i].popleft())
                 end = {k: v + actors[a] for k, v in start.items()}
-                for i, n in outputs[a]:
+                if a == output:
+                    outputs.append(end)
+                for i, n in produce[a]:
                     queues[i].extend(end for _ in range(n))
                 remaining[a] -= 1
                 fired = True
@@ -228,7 +256,7 @@ def _matrix(name: str, actors: Mapping[str, Value], channels: list[_Channel]) ->
                                  f"{len(c.tokens)} before")
         for token, vector in zip(c.tokens, queue):
             matrix[token] = vector
-    return matrix
+    return matrix, outputs
 
 
 def scenario_matrix(scenario: Mapping, name: str = "scenario") -> Matrix:
@@ -463,3 +491,118 @@ def throughput(model: Mapping) -> Fraction:
         raise Unbounded("no cycle of the max-plus automaton has positive weight; "
                         "the throughput has no bound")
     return 1 / p
+
+
+# --------------------------------------------------------------------------
+# Latency
+# --------------------------------------------------------------------------
+_SEQUENCE_KEYS = {"repeat", "then", "forever"}
+
+
+def _apply(matrix: Matrix, y: Vector, shift: Value) -> Vector:
+    """``matrix`` applied to ``y`` in max-plus algebra, minus ``shift``."""
+    out: Vector = {}
+    for r, row in matrix.items():
+        best = None
+        for c, w in row.items():
+            if c in y and (best is None or w + y[c] > best):
+                best = w + y[c]
+        if best is not None:
+            out[r] = best - shift
+    return out
+
+
+def _lateness(outputs: list[Vector], y: Vector, mu: Fraction) -> Fraction | None:
+    """The largest completion of an output firing minus its index times
+    ``mu``, from the token times ``y``."""
+    best: Fraction | None = None
+    for k, vector in enumerate(outputs):
+        times = [w + y[c] for c, w in vector.items() if c in y]
+        if times:
+            value = Fraction(max(times)) - k * mu
+            if best is None or value > best:
+                best = value
+    return best
+
+
+def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fraction:
+    """Latency of the firings of ``output`` over the scenario sequences
+    ``repeat* then forever^omega`` relative to a periodic reference of
+    ``period``, with every initial token at time 0 (the module docstring has
+    the semantics; it is SDF3's ``--algo latency-regex``).
+
+    ``sequence`` is ``{"repeat": <scenario> or None, "then": [<scenario>, ...],
+    "forever": <scenario>}``. The state machine of ``model`` is validated but
+    not used. Raises :class:`Undefined` when ``repeat`` or ``forever`` has a
+    period above its number of outputs times ``period``, :class:`Deadlock`
+    when a scenario of the sequence deadlocks, and :class:`InvalidModel` when
+    no output firing depends on an initial token.
+    """
+    m = _Model(model)
+    _keys("sequence", sequence, _SEQUENCE_KEYS, _SEQUENCE_KEYS)
+    if (not isinstance(period, (int, Fraction)) or isinstance(period, bool)
+            or period <= 0):
+        raise InvalidModel(f"the reference period must be a positive int or Fraction, "
+                           f"got {period!r}")
+    mu = Fraction(period)
+    repeat = sequence["repeat"]
+    then = list(sequence["then"])
+    forever = sequence["forever"]
+    names = ([] if repeat is None else [repeat]) + then + [forever]
+    for s in names:
+        if s not in m.scenarios:
+            raise InvalidModel(f"the sequence names scenario {s!r}, which the model lacks")
+    if not any(output in m.scenarios[s][0] for s in names):
+        raise InvalidModel(f"output actor {output!r} is in no scenario of the sequence")
+    steps = ([] if repeat is None else [repeat, repeat]) + then + [forever, forever]
+    for a, b in zip(steps, steps[1:]):
+        here, there = _token_set(m.scenarios[a][1]), _token_set(m.scenarios[b][1])
+        if here != there:
+            raise InvalidModel(f"scenarios {a!r} and {b!r} follow each other in the sequence "
+                               f"but hold different tokens ({sorted(here ^ there)})")
+
+    cache: dict[str, tuple[Matrix, list[Vector]]] = {}
+
+    def iteration(s: str) -> tuple[Matrix, list[Vector]]:
+        if s not in cache:
+            actors, channels = m.scenarios[s]
+            cache[s] = _iteration(s, actors, channels, output)
+        return cache[s]
+
+    def star(s: str, y: Vector) -> Vector:
+        """The token times after any number (zero included) of iterations of
+        ``s``, as the maximum over that number."""
+        matrix, outs = iteration(s)
+        shift = len(outs) * mu
+        mean = max_cycle_mean(_matrix_graph(matrix))
+        if mean is not None and mean > shift:
+            raise Undefined(f"scenario {s!r} repeats in the sequence with period {mean}, "
+                            f"above {len(outs)} output(s) times the reference period {mu}: "
+                            f"the latency has no bound")
+        for _ in range(len(matrix) + len(y) + 2):
+            step = _max(y, _apply(matrix, y, shift))
+            if step == y:
+                return y
+            y = step
+        raise AssertionError("no cycle has positive weight, so the iteration converges")
+
+    best: Fraction | None = None
+
+    def visit(s: str, y: Vector) -> Vector:
+        nonlocal best
+        matrix, outs = iteration(s)
+        late = _lateness(outs, y, mu)
+        if late is not None and (best is None or late > best):
+            best = late
+        return _apply(matrix, y, len(outs) * mu)
+
+    y: Vector = {t: 0 for t in _token_set(m.scenarios[names[0]][1])}
+    if repeat is not None:
+        y = star(repeat, y)
+        visit(repeat, y)                    # outputs of every repetition
+    for s in then:
+        y = visit(s, y)
+    visit(forever, star(forever, y))
+    if best is None:
+        raise InvalidModel(f"no firing of {output!r} depends on an initial token")
+    return best

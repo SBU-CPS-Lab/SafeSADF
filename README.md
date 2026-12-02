@@ -45,11 +45,12 @@ evaluation in worker processes, result files, and every reported design
 re-validated by the checker; it finds SafeDSE's total-cost optima of two
 instances. Pattern templates with operating modes (`data/patterns_modes.yaml`)
 are composed into the health scenarios of a design under the single-fault
-hypothesis (`safesadf.patterns.modes`), and the throughput of every mode is
-analysed against per-mode bounds (`safesadf.evaluate.timing`). Takeover
-latency, risk, the search over variants and the checker for designs with
-modes are designed (see [docs/architecture.md](docs/architecture.md)) but not
-yet implemented.
+hypothesis (`safesadf.patterns.modes`); the throughput of every mode is
+analysed against per-mode bounds, and the takeover latency of every
+application on the loss of every fault unit against its process safety time
+(`safesadf.evaluate.timing`). Risk, the search over variants and the checker
+for designs with modes are designed (see
+[docs/architecture.md](docs/architecture.md)) but not yet implemented.
 
 ## Quick start
 

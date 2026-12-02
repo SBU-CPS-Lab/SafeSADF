@@ -78,6 +78,13 @@ class SdfGraph:
     def actor_names(self) -> tuple[str, ...]:
         return tuple(a.name for a in self.actors)
 
+    @property
+    def sinks(self) -> tuple[str, ...]:
+        """The actors without a channel to another actor (self-loops do not
+        count): the outputs of the application, in actor order."""
+        feeding = {c.src for c in self.channels if c.src != c.dst}
+        return tuple(a.name for a in self.actors if a.name not in feeding)
+
     def actor(self, name: str) -> SdfActor:
         for a in self.actors:
             if a.name == name:

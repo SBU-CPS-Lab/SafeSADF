@@ -14,9 +14,10 @@ and describes the static case: one mode in which every pattern component fires.
 the result files of a search ([below](#search-results), `safesadf.search`).
 The independent checker reads all of these formats with readers of its own.
 Of the extensions for pattern modes, the `detector`, `variants` and
-`reactions` keys, mode-specific WCET keys, the fault unit, loss reactions and
-per-mode period bounds are implemented ([below](#fault-units-loss-reactions-and-per-mode-bounds)).
-Failure rates, process safety times and `type="fsmsadf"` applications are the
+`reactions` keys, mode-specific WCET keys, the fault unit, loss reactions,
+per-mode period bounds and the process safety time are implemented
+([below](#fault-units-loss-reactions-and-per-mode-bounds)).
+Failure rates and `type="fsmsadf"` applications are the
 designed format below; their names may still change when they are
 implemented, and this document will then be updated. The checker does not
 read the extensions yet.*
@@ -285,8 +286,8 @@ and will deadlock; add tokens to one of its edges`.
 | Application | SDF3 `type="sdf"` XML | SDF3 `type="fsmsadf"` XML, for applications with scenarios of their own |
 | Platform | both dialects: FCR templates, and the flat DeSyDe processor list | an optional failure rate per FCR template. The bus is read and not yet used: communication is ideal |
 | WCET table | format, and the `wcet_type` mechanism for pattern components | keys for mode-specific execution times, for example `takeover_<owner>` and `standby_<owner>` |
-| Design constraints | `period` per application | `degraded_period`, `fail_safe_period` ([below](#fault-units-loss-reactions-and-per-mode-bounds)) |
-| Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | the fault unit and the loss reaction per actor ([below](#fault-units-loss-reactions-and-per-mode-bounds)); planned: the process safety time per actor, coverage and common-cause factor |
+| Design constraints | `period` per application | `degraded_period`, `fail_safe_period`, `process_safety_time` ([below](#fault-units-loss-reactions-and-per-mode-bounds)) |
+| Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | the fault unit and the loss reaction per actor ([below](#fault-units-loss-reactions-and-per-mode-bounds)); planned: coverage and common-cause factor |
 | Cost model | `cost_model.xml` with its sourced profiles | none |
 | Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` ([below](#pattern-template-with-modes)); two records with modes in `data/patterns_modes.yaml`, with SafeDSE's `none` |
 | Not reused | latency constraints, tactic table, MiniZinc instances, safety-argument generation | |
@@ -307,7 +308,8 @@ Files without them read as before and get the defaults. The reasons are in
 </safety>
 
 <designConstraints>
-  <constraint app_name="app" period="30" degraded_period="45" fail_safe_period="-1"/>
+  <constraint app_name="app" period="30" degraded_period="45" fail_safe_period="-1"
+              process_safety_time="60"/>
 </designConstraints>
 ```
 
@@ -317,11 +319,14 @@ Files without them read as before and get the defaults. The reasons are in
 | `<default>`, `<actor>` | `loss` | the reaction of an actor to a loss that its pattern has no reaction for: `fail_safe` (its application stops) or `drop` (the actor stops, its consumers run on a default value) ([design.md](design.md#loss-reactions)) | `fail_safe` |
 | `<constraint>` | `degraded_period` | the period bound of the application in a degraded mode; `-1` unconstrained | `period` |
 | `<constraint>` | `fail_safe_period` | the period bound in a fail-safe mode (a pattern's fail-safe reaction, for example the doer/checker's); `-1` unconstrained | `period` |
+| `<constraint>` | `process_safety_time` | the bound on the takeover latency of the application: the longest interval without a correct output across the loss of any fault unit ([design.md](design.md#takeover-latency)); `-1` unconstrained. An application with one must have a sink actor | none |
 
 An `<actor>` names `sil`, `loss` or both, and an actor appears at most once.
 As for the SIL, `application.actor` takes precedence over `actor`, and both
 over `<default>`. `period` bounds the nominal and the operational modes.
-A bound of `0` is an error, as for `period`.
+A bound of `0` is an error, as for `period`. The process safety time is given
+per application, not per actor, because the latency is measured at the
+application's output.
 
 ## Pattern template with modes
 

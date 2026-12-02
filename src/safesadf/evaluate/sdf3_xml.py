@@ -7,10 +7,17 @@ scenario), which is where SDF3 reads scenario-specific rates. Every actor has
 one execution time, on a single processor type, because the binding has
 already been resolved. Every scenario has reward 1, so throughput is counted
 in graph iterations per time unit.
+
+For the latency analysis, the actors named in ``outputs`` get the type
+``output`` (SDF3 counts their firings as the outputs), and ``regex`` adds the
+scenario sequence that ``--algo latency-regex`` analyses. Every other actor's
+type is its name.
 """
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+
+from collections.abc import Collection
 
 from safesadf.model.fsmsadf import FsmSadf, Scenario
 
@@ -30,7 +37,8 @@ def _ports(s: Scenario) -> dict[str, list[tuple[str, str, int]]]:
     return ports
 
 
-def to_element(model: FsmSadf) -> ET.Element:
+def to_element(model: FsmSadf, outputs: Collection[str] = (),
+               regex: str | None = None) -> ET.Element:
     root = ET.Element("sdf3", type="fsmsadf", version="1.0")
     app = ET.SubElement(root, "applicationGraph", name=model.name)
 
@@ -39,7 +47,8 @@ def to_element(model: FsmSadf) -> ET.Element:
         g = ET.SubElement(graphs, "scenariograph", name=_graph_name(s), type=_graph_name(s))
         ports = _ports(s)
         for actor in s.exec_time:
-            a = ET.SubElement(g, "actor", name=actor, type=actor)
+            a = ET.SubElement(g, "actor", name=actor,
+                              type="output" if actor in outputs else actor)
             for pname, direction, rate in ports[actor]:
                 ET.SubElement(a, "port", name=pname, type=direction, rate=str(rate))
         for i, c in enumerate(s.channels):
@@ -71,10 +80,12 @@ def to_element(model: FsmSadf) -> ET.Element:
         st = ET.SubElement(fsm, "state", name=q.name, scenario=q.scenario)
         for d in q.successors:
             ET.SubElement(st, "transition", destination=d)
+    if regex is not None:
+        ET.SubElement(app, "regex", string=regex)
     return root
 
 
-def to_xml(model: FsmSadf) -> str:
-    root = to_element(model)
+def to_xml(model: FsmSadf, outputs: Collection[str] = (), regex: str | None = None) -> str:
+    root = to_element(model, outputs, regex)
     ET.indent(root)
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"

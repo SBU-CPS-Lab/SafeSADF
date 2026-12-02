@@ -537,13 +537,108 @@ six digits, the checker exactly), so comparisons with SafeDSE round up.
 
 ### Takeover latency
 
-*Open.* The quantity to compare with the process safety time is the
-worst-case time from a fault to the first correct output after it. With
-switching at iteration boundaries, the iteration in which the fault occurs
-may be lost as well, so this time is more than the lengthening of the
-takeover iteration alone. The definition, and whether SDF3's latency analysis
-or the checker's max-plus analysis computes it, will be fixed before it is
-implemented.
+*Implemented* (`evaluate/timing.py`, `latency` of the back ends,
+`check/maxplus.py`). The takeover latency of an application on the loss of a
+fault unit is the **longest interval without a correct output across the
+loss**, the iteration in which the unit fails included, measured against the
+nominal output schedule. It is compared with the application's process
+safety time (PST): a takeover succeeds when the plant never waits longer than
+the PST for a correct output.
+
+- **Output.** The output of an application in an iteration is complete when
+  its last sink firing completes. A sink is an actor without a channel to
+  another actor (`SdfGraph.sinks`); for a protected sink, its pattern's
+  output role (`output_from`, the owner by default) counts. In the analysis
+  model a zero-time actor joins these firings, so the output of one
+  iteration is one firing.
+- **Frame.** SDF3's latency analysis of FSM-SADF (`--algo latency-regex`)
+  starts every initial token at time 0 and compares the k-th output firing
+  (counted from 0) with the reference time `k·mu`; the latency of a set of
+  scenario sequences, written as a regular expression, is the largest
+  lateness of any output. A scenario without an output firing does not
+  advance the count. With `mu` the group's nominal period, the nominal
+  output schedule puts output `k` at `k·mu + lat(nominal^ω)`, and
+  `lat(nominal*, F)` is the largest lateness when the fault's sequence `F`
+  follows any number of nominal iterations. If the last output before the
+  loss is the (k-1)-th, it is due at `(k-1)·mu + lat(nominal^ω)`, and the
+  first correct one after it, the k-th, comes at `k·mu + lat(nominal*, F)` at
+  the latest. The interval is
+
+      mu + lat(nominal*, [lost,] [takeover_u,] post_u, end^ω) − lat(nominal^ω)
+
+  `mu` is the nominal period of the application's group, raised by the back
+  end's relative tolerance (SDF3 rejects a reference below the cycle time,
+  and its period carries six digits).
+- **Iteration of the fault.** The iteration in which the unit fails runs
+  with nominal timing: a failed node is fail-silent, and the detector notices
+  the missing result by timeout at its WCET. Its output is *kept* if the
+  reaction switches without a takeover iteration, the pattern's output role
+  survives, and every role that fires after the switch already fired in
+  nominal operation with the same execution-time key (the survivor has the
+  result). Otherwise it is *lost* (`lost`: the nominal graph whose output does
+  not count). An application loses it when any of its affected actors does;
+  a loss without a matching reaction (`drop`, or a pattern without one)
+  loses it. Hot standby keeps the output; warm and cold standby, the
+  doer/checker and dropped actors lose it (`HealthScenario.lost`).
+- **Cut.** The sequence ends after the first post-fault iteration with `end`,
+  the nominal graph with zero execution times and no output, which repeats
+  for ever and adds nothing (one `end` serves the sequences of all units:
+  every scenario of a group holds the same persistent tokens). Later
+  outputs belong to the post-fault mode, whose period is bounded on its own
+  ([Per-mode timing](#per-mode-timing)); without the cut, a post-fault mode
+  slower than `mu` would make the latency undefined.
+- **Which applications.** Every application that runs after the loss and has
+  a sink firing there gets a figure, also when the lost unit holds none of
+  its actors: a takeover on a shared core delays the other applications of
+  the group. An application that stops, or has no sink firing after the loss
+  (a dropped sink), gets none: its service ends and its loss reaction is a
+  question of risk, not of timing. The sequences do not depend on the fault
+  hypothesis, which only adds sequences that recover.
+- **Process safety time.** `process_safety_time` on `<constraint>`, per
+  application ([inputs.md](inputs.md#fault-units-loss-reactions-and-per-mode-bounds)),
+  since the latency is measured at the application's output. A latency above
+  it (beyond the back end's tolerance) is the violation `latency`, subject
+  `<application> on loss of <unit>`, amount the excess. An application with a
+  PST must have a sink.
+
+Values on the duplex of `data/patterns_modes.yaml` (Src 1, P 10, D 2, K 1,
+takeover 25, standby 3; illustrative) and the doer/checker
+(`tests/test_latency.py`), exact and from SDF3 within its six digits:
+
+| Design | `mu` | lost | latency |
+|---|---|---|---|
+| duplex, cold, one core or two cards | 14 | yes | 43 = 14 + 29 |
+| duplex, warm, one core | 17 | yes | 46 = 17 + 29 |
+| duplex, warm, two cards | 14 | yes | 43 |
+| duplex, hot, one core | 24 | no | 24 |
+| duplex, hot, two cards | 14 | no | 14 |
+| doer/checker, two cards | 15 | yes | 20 = 15 + 5 |
+
+**Exact analysis.** `check/maxplus.latency` executes the scenario sequence
+in rational max-plus arithmetic: per scenario, the matrix of an iteration and
+the completion vectors of its output firings, both shifted by `−mu` per
+output. A repeated scenario is closed with the Kleene star of its shifted
+matrix, which exists when the scenario's maximum cycle mean is at most its
+number of outputs times `mu` and is undefined otherwise, as in SDF3. The
+star is reached by iterating to a fixed point, which takes at most as many
+steps as there are tokens. On 60 seeded random models with three scenarios
+and random sequences, SDF3 and the exact analysis agree on all of them
+(50 defined within six digits, 10 undefined in both), and on 40 random
+designs of the duplex and the doer/checker sharing cards (183 figures).
+
+Not taken:
+
+- *The lengthening of the takeover iteration alone*,
+  `lat(nominal*, takeover_u, post_u) − lat(nominal^ω)` (15 for the cold
+  duplex): it ignores the iteration in which the fault happens, whose output
+  is lost too when the switch waits for the iteration boundary.
+- *From the fault instant to the first correct output* (46 for the cold
+  duplex: the primary fails just after its last good firing). It needs a
+  bound on the instant of the fault within an iteration, which SDF3's
+  analysis does not give, and an explicit periodic source with an
+  enumeration of states in the exact analysis, which is not finite in
+  general. The chosen interval is measured at the plant's side, where the
+  process safety time applies.
 
 ---
 
@@ -579,7 +674,9 @@ producing a plausible number far from its cause. Concretely:
   `random_hw`, as in SafeDSE. Without a cost model there is no cost profile;
   SafeDSE's built-in fallback table is not carried over, so that the sourced
   `cost_model.xml` stays the one place where multipliers are written down.
-- Latency constraints and the tactic table of SafeDSE are not read.
+- SafeDSE's latency constraints and tactic table are not read. The process
+  safety time is an attribute of SafeSADF's own
+  ([Takeover latency](#takeover-latency)).
 
 ### Platform and fault containment
 
@@ -1067,6 +1164,11 @@ scenarios is checked against its composition, and then analysed:
   lasts one iteration: its effect is on latency, which is compared with the
   process safety time ([Takeover latency](#takeover-latency)), not on the
   period.
+- **Takeover latency.** For every application of the group that runs after
+  the loss of a unit, the longest interval without a correct output
+  ([Takeover latency](#takeover-latency)), as `ModeTiming.latencies`, and
+  the violation `latency` where it exceeds the process safety time.
+  `mode_timing(..., latency=False)` leaves it out.
 
 `operational` shares the nominal bound because the outcome claims full
 service after the fault. A degraded or fail-safe service may run at a slower
@@ -1345,8 +1447,8 @@ one entry per kind of violation (`CONSTRAINTS`), feasible when all are 0:
   figures do not exist; its objectives are infinite, and it is ranked only
   by its violations. No problem in `data/` produces one; the tests make one
   on a small problem built for the purpose.
-- Throughput per mode and takeover latency join the vector with pattern
-  modes.
+- Throughput per mode and takeover latency (`mode_period`, `latency`) join
+  the vector with pattern modes.
 
 ### Operators
 
@@ -1581,7 +1683,8 @@ loads none.
   checker's rule.
 - **Limits.** Designs with several health scenarios are rejected (record
   `design`) until the checker composes pattern modes. Takeover latency and
-  the risk figure are not checked yet.
+  the risk figure are not checked yet; the exact latency analysis it will
+  use exists (`check/maxplus.latency`).
 
 `tests/test_check.py` covers the following:
 
@@ -1636,8 +1739,18 @@ reason as above.
   slot in every health scenario (no recovery bindings yet), and applications
   have no scenarios of their own (no FSM-SADF input yet)
   ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)). Per-mode
-  timing gives periods and bound violations, not costs, memory, takeover
-  latency or risk ([Per-mode timing](#per-mode-timing)).
+  timing gives periods, takeover latencies and their violations, not costs,
+  memory or risk ([Per-mode timing](#per-mode-timing)).
+- The takeover latency assumes fail-silent failures detected by timeout at
+  the WCET, and stops at the first post-fault iteration
+  ([Takeover latency](#takeover-latency)).
+- A design records a binding only through the static orders of its
+  scenarios, so a copy that fires in no health scenario (a cold spare whose
+  takeover is never reached because the primary's card also stops the
+  application) has no recorded core. Composing such a design again gives
+  other fault units than the binding it came from. The random designs of the
+  tests avoid this case; recovery bindings will need a binding of their own
+  in the design.
 - Every role of a pattern carries the actor's required SIL; `sil_offset`
   (a doer developed below its checker's SIL) is not used yet.
 - The per-component development multipliers of the catalogue are not priced

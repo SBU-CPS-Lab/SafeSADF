@@ -8,6 +8,7 @@ without changes elsewhere. See docs/design.md#analysis-kernel.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol
 
 from safesadf.model.fsmsadf import FsmSadf
@@ -34,6 +35,37 @@ class ToolNotFound(AnalysisError):
     """The external analysis tool is not installed where it was looked for."""
 
 
+class LatencyUndefined(AnalysisError):
+    """The latency has no bound: a scenario that repeats in the sequence has a
+    cycle time above the reference period, so its outputs fall ever further
+    behind."""
+
+
+@dataclass(frozen=True)
+class ScenarioSequence:
+    """An omega-regular set of scenario sequences: ``repeat`` any number of
+    times (none when ``None``), then the scenarios of ``then`` once each, in
+    order, then ``forever`` for ever. In SDF3's notation
+    ``repeat*,then_1,...,then_n.forever@``."""
+    repeat: str | None
+    then: tuple[str, ...]
+    forever: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "then", tuple(self.then))
+
+    @property
+    def scenarios(self) -> tuple[str, ...]:
+        """The scenarios that the sequence names, in order."""
+        head = () if self.repeat is None else (self.repeat,)
+        return (*head, *self.then, self.forever)
+
+    def regex(self) -> str:
+        """The sequence in SDF3's regular-expression notation."""
+        prefix = [] if self.repeat is None else [f"{self.repeat}*"]
+        return ",".join([*prefix, *self.then]) + f".{self.forever}@"
+
+
 class AnalysisBackend(Protocol):
     """A timing-analysis kernel for FSM-SADF models."""
 
@@ -45,5 +77,21 @@ class AnalysisBackend(Protocol):
         infinite scenario sequence the model's FSM allows.
 
         Raises :class:`Deadlock` instead of returning zero.
+        """
+        ...
+
+    def latency(self, model: FsmSadf, sequence: ScenarioSequence, period: float,
+                output: str) -> float:
+        """Latency of the firings of actor ``output`` over the scenario
+        sequences of ``sequence``, relative to a periodic reference of
+        ``period``: the largest difference between the completion of the k-th
+        output firing (counted from 0 over the whole sequence) and ``k *
+        period``, over every sequence, when every initial token is available
+        at time 0. The state machine of ``model`` is not used; every scenario
+        that ``sequence`` names must be in it.
+
+        Raises :class:`LatencyUndefined` when a scenario that repeats has a
+        cycle time above ``period``, and :class:`AnalysisError` when no output
+        firing depends on an initial token.
         """
         ...
