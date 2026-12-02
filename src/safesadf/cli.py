@@ -1,9 +1,15 @@
-"""The ``safesadf`` command (docs/usage.md#searching).
+"""The ``safesadf`` command (docs/usage.md).
 
 ``safesadf search`` runs the search on a problem file, once per seed, and
 writes the result files of each run (docs/inputs.md#search-results). Every
 reported design is re-validated by the independent checker; the exit status
 is 1 if one of them fails, 2 for a usage or input error, 0 otherwise.
+
+``safesadf analyse`` reports the figures of one design: the guaranteed
+period and the period of every health mode, the takeover latency per fault
+unit, the costs, the memory and the risk figure (docs/usage.md#analysing-a-design).
+The exit status is 1 when the design breaks a constraint or fails the
+checker, 2 for a usage or input error, 0 otherwise.
 """
 from __future__ import annotations
 
@@ -79,6 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--no-check", action="store_true",
                    help="do not re-validate the reported designs")
     s.add_argument("--quiet", action="store_true", help="print nothing but errors")
+    _analyse_parser(sub)
     return p
 
 
@@ -124,10 +131,115 @@ def search(args: argparse.Namespace) -> int:
     return status
 
 
+def _analyse_parser(sub) -> None:
+    a = sub.add_parser("analyse", help="report the figures of one design",
+                       description="Report the guaranteed period, the period of every health "
+                                   "mode, the takeover latency per fault unit, the costs, the "
+                                   "memory and the risk figure of a design.")
+    a.add_argument("problem", type=Path, help="problem file (docs/inputs.md#problem-file)")
+    a.add_argument("design", type=Path, help="design file (docs/inputs.md#design-file)")
+    a.add_argument("--evaluation", type=Path,
+                   help="write the evaluation file (docs/inputs.md#evaluation-file) here")
+    a.add_argument("--json", type=Path, help="write the report as JSON here")
+    a.add_argument("--check", action="store_true",
+                   help="re-validate the design and its evaluation with the independent checker")
+    a.add_argument("--no-latency", action="store_true", help="leave out the takeover latency")
+    a.add_argument("--no-risk", action="store_true", help="leave out the risk figure")
+
+
+def _report(analysis, problem) -> list[str]:
+    t = analysis.timing
+    lines = [f"problem {problem.name!r}: {len(t.health.scenarios)} scenarios, "
+             f"{len(t.health.health_modes)} health modes, {len(t.health.units)} fault units "
+             f"({problem.safety.fault_unit})"]
+    for g in t.groups:
+        for app in g.applications:
+            lines.append(f"application {app}: guaranteed period {t.period(app):.6g}")
+            for mode, value in t.mode_periods(app).items():
+                service = t.health.service(mode, app)
+                bound = None if service == "takeover" else problem.period_bound(app, service)
+                lines.append(f"  {mode:<24} {service:<12} period {value:<10.6g}"
+                             + ("" if bound is None else f" bound {bound}"))
+            pst = problem.process_safety_time(app)
+            for unit, value in t.latency(app).items():
+                lines.append(f"  loss of {unit:<16} latency {value:.6g}"
+                             + ("" if pst is None else f" (process safety time {pst})"))
+    if analysis.costs is not None:
+        c = analysis.costs
+        lines.append(f"costs: total {c.total} = hardware {c.hardware} + development "
+                     f"{c.development} + partitioning {c.partitioning} + patterns {c.patterns} "
+                     f"(promotion {c.promotion} of development)")
+    else:
+        lines.append("costs: not computed (the problem has no cost model)")
+    lines.append("memory: " + ", ".join(f"slot {s} {u}/{cap}"
+                                        for s, (u, cap) in sorted(analysis.memory.items())))
+    if analysis.risk is not None:
+        r = analysis.risk
+        lines.append(f"risk: PFH {r.pfh:.4g} per hour over {r.mission_time:g} h ("
+                     + ", ".join(f"{a} {x.pfh:.4g}" for a, x in r.applications.items()) + ")")
+    if analysis.violations:
+        lines.append("violations: " + "; ".join(f"{v.kind} {v.subject} by {v.amount:.6g}"
+                                               for v in analysis.violations))
+    else:
+        lines.append("no violation")
+    return lines
+
+
+def analyse(args: argparse.Namespace) -> int:
+    import json
+    import tempfile
+
+    from safesadf.check.checker import check
+    from safesadf.design import Design, DesignError, DesignMismatch
+    from safesadf.evaluate.analysis import analyse as run_analysis
+    from safesadf.model import load_problem
+
+    try:
+        problem = load_problem(args.problem)
+        design = Design.load(args.design)
+        analysis = run_analysis(problem, design, latency=not args.no_latency,
+                                with_risk=not args.no_risk)
+    except (InputError, DesignError, DesignMismatch, ValueError) as e:
+        print(f"safesadf analyse: {e}", file=sys.stderr)
+        return 2
+    for line in _report(analysis, problem):
+        print(line)
+    status = 0 if analysis.feasible else 1
+    report = {"evaluation": analysis.to_dict(),
+              "violations": [{"kind": v.kind, "subject": v.subject, "amount": v.amount}
+                             for v in analysis.violations]}
+    if analysis.risk is not None:
+        report["risk"] = {"pfh": analysis.risk.pfh, "mission_time": analysis.risk.mission_time,
+                          "applications": {a: {"pfh": x.pfh, "unsafe": x.unsafe, "safe": x.safe}
+                                           for a, x in analysis.risk.applications.items()}}
+    if args.evaluation is not None:
+        analysis.save(args.evaluation)
+    if args.check:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = args.evaluation or Path(tmp) / "evaluation.json"
+            if args.evaluation is None:
+                analysis.save(path)
+            result = check(args.problem, args.design, path)
+        failed = result.failed()
+        print(f"checker: {'pass' if result.ok else 'FAIL'}, {len(result.records)} records"
+              + ("" if result.ok else f", {len(failed)} failed"))
+        for r in failed:
+            print(f"  {r.kind} {r.subject}: {r.detail}")
+        report["check"] = {"ok": result.ok, "records": len(result.records),
+                           "failed": [r.to_dict() for r in failed]}
+        if not result.ok:
+            status = 1
+    if args.json is not None:
+        args.json.write_text(json.dumps(report, indent=2) + "\n")
+    return status
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "search":
         return search(args)
+    if args.command == "analyse":
+        return analyse(args)
     raise AssertionError(args.command)
 
 

@@ -41,29 +41,58 @@ class LatencyUndefined(AnalysisError):
     behind."""
 
 
+Element = str | tuple[str, ...]
+
+
+def _element(value: Element, what: str) -> Element:
+    """A scenario, or a tuple of at least two scenarios (one of a tuple of
+    one is the scenario itself)."""
+    if isinstance(value, str):
+        return value
+    items = tuple(value)
+    if not items or not all(isinstance(v, str) for v in items) or len(set(items)) != len(items):
+        raise ValueError(f"{what} must be a scenario or distinct scenarios, got {value!r}")
+    return items[0] if len(items) == 1 else items
+
+
+def _members(value: Element) -> tuple[str, ...]:
+    return (value,) if isinstance(value, str) else value
+
+
+def _notation(value: Element) -> str:
+    return value if isinstance(value, str) else "(" + "+".join(value) + ")"
+
+
 @dataclass(frozen=True)
 class ScenarioSequence:
     """An omega-regular set of scenario sequences: ``repeat`` any number of
-    times (none when ``None``), then the scenarios of ``then`` once each, in
-    order, then ``forever`` for ever. In SDF3's notation
-    ``repeat*,then_1,...,then_n.forever@``."""
-    repeat: str | None
-    then: tuple[str, ...]
-    forever: str
+    times (none when ``None``), then the elements of ``then`` once each, in
+    order, then ``forever`` for ever. Each element is a scenario or a tuple of
+    scenarios, any one of which takes that place. In SDF3's notation
+    ``repeat*,then_1,...,then_n.forever@``, a tuple as ``(a+b)``."""
+    repeat: Element | None
+    then: tuple[Element, ...]
+    forever: Element
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "then", tuple(self.then))
+        if self.repeat is not None:
+            object.__setattr__(self, "repeat", _element(self.repeat, "repeat"))
+        object.__setattr__(self, "then", tuple(_element(t, "then") for t in self.then))
+        object.__setattr__(self, "forever", _element(self.forever, "forever"))
 
     @property
     def scenarios(self) -> tuple[str, ...]:
-        """The scenarios that the sequence names, in order."""
+        """The scenarios that the sequence names, in order, each once."""
         head = () if self.repeat is None else (self.repeat,)
-        return (*head, *self.then, self.forever)
+        out: dict[str, None] = {}
+        for element in (*head, *self.then, self.forever):
+            out.update(dict.fromkeys(_members(element)))
+        return tuple(out)
 
     def regex(self) -> str:
         """The sequence in SDF3's regular-expression notation."""
-        prefix = [] if self.repeat is None else [f"{self.repeat}*"]
-        return ",".join([*prefix, *self.then]) + f".{self.forever}@"
+        prefix = [] if self.repeat is None else [f"{_notation(self.repeat)}*"]
+        return ",".join([*prefix, *map(_notation, self.then)]) + f".{_notation(self.forever)}@"
 
 
 class AnalysisBackend(Protocol):

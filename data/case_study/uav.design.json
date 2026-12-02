@@ -1,0 +1,280 @@
+{
+  "format": "safesadf-design",
+  "version": 1,
+  "problem": "uav",
+  "patterns": {
+    "uav.Avoid": {
+      "pattern": "tmr_two_of_three",
+      "variant": "default"
+    },
+    "uav.Log": {
+      "pattern": "none",
+      "variant": "default"
+    },
+    "uav.Nav": {
+      "pattern": "none",
+      "variant": "default"
+    },
+    "uav.Shar": {
+      "pattern": "none",
+      "variant": "default"
+    },
+    "uav.Stab": {
+      "pattern": "tmr_two_of_three",
+      "variant": "default"
+    },
+    "video.Video": {
+      "pattern": "none",
+      "variant": "default"
+    }
+  },
+  "cores": [
+    {
+      "slot": 0,
+      "mode": "default",
+      "sil": 3,
+      "partitioned": false
+    },
+    {
+      "slot": 1,
+      "mode": "default",
+      "sil": 3,
+      "partitioned": false
+    },
+    {
+      "slot": 2,
+      "mode": "default",
+      "sil": 3,
+      "partitioned": false
+    },
+    {
+      "slot": 3,
+      "mode": "default",
+      "sil": 3,
+      "partitioned": false
+    }
+  ],
+  "scenarios": {
+    "nominal__hi": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 1,
+        "order": [
+          "uav.Stab"
+        ]
+      },
+      {
+        "slot": 2,
+        "order": [
+          "uav.Stab_c0"
+        ]
+      },
+      {
+        "slot": 3,
+        "order": [
+          "uav.Stab_c1",
+          "video.Video"
+        ]
+      }
+    ],
+    "nominal__lo": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Avoid_c2",
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 1,
+        "order": [
+          "uav.Avoid",
+          "uav.Stab"
+        ]
+      },
+      {
+        "slot": 2,
+        "order": [
+          "uav.Avoid_c0",
+          "uav.Stab_c0",
+          "uav.Log",
+          "uav.Shar"
+        ]
+      },
+      {
+        "slot": 3,
+        "order": [
+          "uav.Avoid_c1",
+          "uav.Stab_c1",
+          "video.Video"
+        ]
+      }
+    ],
+    "post_f0__hi": [
+      {
+        "slot": 3,
+        "order": [
+          "video.Video"
+        ]
+      }
+    ],
+    "post_f0__lo": [
+      {
+        "slot": 3,
+        "order": [
+          "video.Video"
+        ]
+      }
+    ],
+    "post_f1__hi": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 2,
+        "order": [
+          "uav.Stab_c0"
+        ]
+      },
+      {
+        "slot": 3,
+        "order": [
+          "uav.Stab_c1",
+          "video.Video"
+        ]
+      }
+    ],
+    "post_f1__lo": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Avoid_c2",
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 2,
+        "order": [
+          "uav.Avoid_c0",
+          "uav.Stab_c0",
+          "uav.Log",
+          "uav.Shar"
+        ]
+      },
+      {
+        "slot": 3,
+        "order": [
+          "uav.Avoid_c1",
+          "uav.Stab_c1",
+          "video.Video"
+        ]
+      }
+    ],
+    "post_f2__hi": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 1,
+        "order": [
+          "uav.Stab"
+        ]
+      },
+      {
+        "slot": 3,
+        "order": [
+          "uav.Stab_c1",
+          "video.Video"
+        ]
+      }
+    ],
+    "post_f2__lo": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Avoid_c2",
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 1,
+        "order": [
+          "uav.Avoid",
+          "uav.Stab"
+        ]
+      },
+      {
+        "slot": 3,
+        "order": [
+          "uav.Avoid_c1",
+          "uav.Stab_c1",
+          "video.Video"
+        ]
+      }
+    ],
+    "post_f3__hi": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 1,
+        "order": [
+          "uav.Stab"
+        ]
+      },
+      {
+        "slot": 2,
+        "order": [
+          "uav.Stab_c0"
+        ]
+      }
+    ],
+    "post_f3__lo": [
+      {
+        "slot": 0,
+        "order": [
+          "uav.Avoid_c2",
+          "uav.Nav",
+          "uav.Stab_c2"
+        ]
+      },
+      {
+        "slot": 1,
+        "order": [
+          "uav.Avoid",
+          "uav.Stab"
+        ]
+      },
+      {
+        "slot": 2,
+        "order": [
+          "uav.Avoid_c0",
+          "uav.Stab_c0",
+          "uav.Log",
+          "uav.Shar"
+        ]
+      }
+    ]
+  }
+}

@@ -415,7 +415,55 @@ report.figures["period"]        # {'c_rasta': Fraction(1185, 1)}
 report.failed()                 # (): every record is ok
 ```
 
-A `Checker` reads its problem once and can check many designs.
+A `Checker` reads its problem once and can check many designs. For a problem
+with pattern modes or applications with scenarios, it composes the health
+scenarios itself and checks every scenario, the period of every mode and the
+takeover latencies ([design.md](design.md#independent-checker)).
+
+### Analysing a design
+
+`safesadf analyse` reports what one design achieves: the guaranteed period of
+every application, the period of every health mode with the bound of the
+service delivered there, the takeover latency on the loss of every fault
+unit against the process safety time, the costs, the memory and the risk
+figure ([design.md](design.md#analysis-of-a-design)). On the case study
+(`data/case_study/README.md`), with SDF3:
+
+```bash
+.venv/bin/safesadf analyse data/case_study/case_study.yaml data/case_study/uav.design.json --check
+# problem 'uav': 10 scenarios, 5 health modes, 4 fault units (fcr)
+# application uav: guaranteed period 45
+#   nominal                  nominal      period 45         bound 50
+#   post_f1                  operational  period 45         bound 50
+#   post_f2                  degraded     period 45         bound 50
+#   post_f3                  operational  period 45         bound 50
+#   loss of f1               latency 45.0005 (process safety time 100)
+#   loss of f2               latency 90.0005 (process safety time 100)
+#   loss of f3               latency 45.0005 (process safety time 100)
+# application video: guaranteed period 45
+#   ...
+# costs: total 6284 = hardware 60 + development 6216 + partitioning 0 + patterns 8 (promotion 1659 of development)
+# memory: slot 0 0/1000, slot 1 0/1000, slot 2 0/1000, slot 3 0/1000
+# risk: PFH 1.028e-06 per hour over 87600 h (uav 5.39e-07, video 4.892e-07)
+# no violation
+# checker: pass, 137 records
+```
+
+SDF3's latencies carry the reference period's tolerance (45.0005 for the
+exact 45). Options:
+
+- `--evaluation OUT` writes the evaluation file, with the periods per mode
+  and the latencies ([inputs.md](inputs.md#evaluation-file));
+- `--json OUT` writes the report: the evaluation, the violations, the risk
+  figure and the result of the check;
+- `--check` re-validates the design and its evaluation with the independent
+  checker;
+- `--no-latency` and `--no-risk` leave those figures out.
+
+The exit status is 0 when the design meets every constraint (and passes the
+check), 1 when it breaks one or fails the check, 2 for a usage or input
+error. In Python, `safesadf.evaluate.analysis.analyse(problem, design)` gives
+the same figures as an `Analysis`.
 
 ### Searching
 

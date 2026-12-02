@@ -304,7 +304,7 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
     c, beta, beta_d = params.coverage, params.beta, params.beta_detected
     units = health.units
     mine = {n for n in health.roles if split_node(n)[0] == app}
-    nominal = _firing(health, NOMINAL, app)
+    nominal = health.mode_firing(NOMINAL, app)
     groups = ccf_groups(problem, health)
     grouped = set().union(*groups) if groups else set()
 
@@ -317,9 +317,7 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
     def survives(u: FaultUnit) -> bool:
         """Whether the application keeps its function after the loss of
         ``u``: it runs, and not in its fail-safe mode."""
-        post = f"{POST}_{u.name}"
-        return post in health.names and \
-            health.scenario(post).modes.get(app, FAIL_SAFE) != FAIL_SAFE
+        return health.service(f"{POST}_{u.name}", app) not in (None, FAIL_SAFE)
 
     out: dict[tuple[str, str], float] = {}
 
@@ -333,7 +331,7 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
     def enter_post(u: FaultUnit) -> str:
         post = f"{POST}_{u.name}"
         if post not in first:
-            first[post] = (u, _firing(health, post, app))
+            first[post] = (u, health.mode_firing(post, app))
         return post
 
     for u in units:
@@ -405,8 +403,3 @@ def _template(problem: Problem, pattern: str) -> PatternTemplate | None:
     if pattern == NO_PATTERN or problem.catalogue is None:
         return None
     return problem.catalogue.pattern(pattern)
-
-
-def _firing(health: HealthModel, scenario: str, app: str) -> frozenset[str]:
-    """The nodes of an application that fire in a health scenario."""
-    return frozenset(n for n in health.scenario(scenario).firing if split_node(n)[0] == app)

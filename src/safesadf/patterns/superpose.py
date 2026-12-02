@@ -34,11 +34,12 @@ Differences from SafeDSE:
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from safesadf.model.catalogue import OWNER, Catalogue, Pattern, faults_of
 from safesadf.model.errors import InputError
+from safesadf.model.fsmsadf_input import ScenarioApplication
 from safesadf.model.platform import Slot
 from safesadf.model.problem import Problem
 from safesadf.model.sdf import SdfActor, SdfChannel, SdfGraph
@@ -206,23 +207,51 @@ class AppSuperposition:
 
 @dataclass(frozen=True)
 class Superposition:
-    """The superposition of every application of a problem."""
+    """The superposition of every application of a problem.
+
+    ``applications`` holds the SDF applications; ``scenario_apps`` maps every
+    application with scenarios to the superposition of each scenario's graph
+    (:meth:`scenario`). Every graph of such an application is superposed with
+    the patterns admissible in all its graphs that contain the actor, so a
+    node has the same name in every scenario
+    (docs/design.md#applications-with-scenarios).
+    """
     catalogue: Catalogue
     faults: frozenset[str]
     applications: tuple[AppSuperposition, ...]
+    scenario_apps: Mapping[str, Mapping[str, AppSuperposition]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "applications", tuple(self.applications))
+        object.__setattr__(self, "scenario_apps", MappingProxyType(
+            {a: MappingProxyType(dict(s)) for a, s in self.scenario_apps.items()}))
 
     def application(self, name: str) -> AppSuperposition:
         for a in self.applications:
             if a.name == name:
                 return a
+        if name in self.scenario_apps:
+            raise KeyError(f"application {name!r} has scenarios: use scenario({name!r}, "
+                           f"<scenario>)")
         raise KeyError(f"no application {name!r}; have {[a.name for a in self.applications]}")
+
+    def scenario(self, app: str, scenario: str | None) -> AppSuperposition:
+        """The superposition of the graph of ``app`` in ``scenario``
+        (``None``: the SDF application's only graph)."""
+        if scenario is None:
+            return self.application(app)
+        try:
+            return self.scenario_apps[app][scenario]
+        except KeyError:
+            raise KeyError(f"no scenario {scenario!r} of an application {app!r} with "
+                           f"scenarios") from None
 
     @property
     def notes(self) -> tuple[str, ...]:
-        return tuple(n for a in self.applications for n in a.notes)
+        found = [n for a in self.applications for n in a.notes]
+        found += [n for graphs in self.scenario_apps.values() for a in graphs.values()
+                  for n in a.notes]
+        return tuple(dict.fromkeys(found))
 
 
 # ---------------------------------------------------------------------------
@@ -243,14 +272,16 @@ def relation_holds(relation: str, a: Slot, b: Slot) -> bool:
     raise ValueError(f"unknown placement relation {relation!r}")
 
 
-def role_keys(problem: Problem, app: str, actor: str, pattern: Pattern) -> dict[str, str]:
-    """The WCET-table key of every role of a pattern applied to an actor."""
-    owner_key = problem.wcet_key(app, actor)
+def role_keys(problem: Problem, app: str, actor: str, pattern: Pattern,
+              scenario: str | None = None) -> dict[str, str]:
+    """The WCET-table key of every role of a pattern applied to an actor (in
+    a scenario of an application with scenarios)."""
+    owner_key = problem.wcet_key(app, actor, scenario)
     return {OWNER: owner_key, **{c.role: c.wcet_key(owner_key) for c in pattern.components}}
 
 
 def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
-                       faults: frozenset[str]) -> str | None:
+                       faults: frozenset[str], scenario: str | None = None) -> str | None:
     """Why the pattern cannot be placed for this actor on the platform, or
     ``None`` when it can.
 
@@ -268,7 +299,7 @@ def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
     not used yet.
     """
     need = problem.required_sil(app, actor)
-    keys = role_keys(problem, app, actor, pattern)
+    keys = role_keys(problem, app, actor, pattern, scenario)
     wcet = problem.wcet
     slots = problem.platform.slots
 
@@ -323,8 +354,8 @@ def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
             f"{relations or 'the SIL and WCET limits'} with every role at SIL {need}")
 
 
-def admissible(problem: Problem, catalogue: Catalogue, app: str, actor: str
-               ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def admissible(problem: Problem, catalogue: Catalogue, app: str, actor: str,
+               scenario: str | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The patterns that may protect an actor, in catalogue order, and a note
     per pattern excluded only because it cannot be placed.
 
@@ -340,7 +371,7 @@ def admissible(problem: Problem, catalogue: Catalogue, app: str, actor: str
     for p in catalogue.patterns:
         if not p.admits(need, faults):
             continue
-        why = placement_obstacle(problem, app, actor, p, faults)
+        why = placement_obstacle(problem, app, actor, p, faults, scenario)
         if why is None:
             chosen.append(p.id)
         else:
@@ -405,15 +436,55 @@ def superpose(problem: Problem, catalogue: Catalogue | None = None) -> Superposi
         raise InputError("the problem names no pattern catalogue; add the key 'patterns' to "
                          "the problem file")
     faults = faults_of(problem.safety.fault_model)
-    return Superposition(cat, faults, tuple(_superpose_app(problem, cat, faults, g)
-                                            for g in problem.applications))
+    plain: list[AppSuperposition] = []
+    with_scenarios: dict[str, dict[str, AppSuperposition]] = {}
+    for app in problem.applications:
+        if isinstance(app, ScenarioApplication):
+            common, notes = _common_admissible(problem, cat, app)
+            with_scenarios[app.name] = {
+                s: _superpose_app(problem, cat, faults, g, s,
+                                  {a.name: common[a.name] for a in g.actors}, notes)
+                for s, g in app.graphs.items()}
+        else:
+            plain.append(_superpose_app(problem, cat, faults, app))
+    return Superposition(cat, faults, tuple(plain), with_scenarios)
+
+
+def _common_admissible(problem: Problem, cat: Catalogue, app: ScenarioApplication
+                       ) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
+    """Per actor of an application with scenarios, the patterns admissible in
+    every scenario whose graph contains it, in catalogue order."""
+    found: dict[str, list[set[str]]] = {}
+    notes: list[str] = []
+    for s, g in app.graphs.items():
+        for a in g.actors:
+            ids, why = admissible(problem, cat, app.name, a.name, s)
+            found.setdefault(a.name, []).append(set(ids))
+            notes.extend(f"{n} (scenario {s})" for n in why)
+    common: dict[str, tuple[str, ...]] = {}
+    for actor, sets in found.items():
+        both = set.intersection(*sets)
+        common[actor] = tuple(p.id for p in cat.patterns if p.id in both)
+        if not common[actor]:
+            raise InputError(f"actor {app.name}.{actor}: no pattern is admissible in every "
+                             f"scenario that contains it (admissible per scenario: "
+                             f"{[sorted(x) for x in sets]})")
+    return common, tuple(notes)
 
 
 def _superpose_app(problem: Problem, cat: Catalogue, faults: frozenset[str],
-                   g: SdfGraph) -> AppSuperposition:
-    notes: list[str] = []
+                   g: SdfGraph, scenario: str | None = None,
+                   given: Mapping[str, tuple[str, ...]] | None = None,
+                   given_notes: Sequence[str] = ()) -> AppSuperposition:
+    """The superposition of one graph: an SDF application's, or the graph of
+    ``scenario`` of an application with scenarios, whose admissible patterns
+    are ``given``."""
+    notes: list[str] = list(given_notes)
     applicable: dict[str, tuple[str, ...]] = {}
     for a in g.actors:
+        if given is not None:
+            applicable[a.name] = given[a.name]
+            continue
         ids, why = admissible(problem, cat, g.name, a.name)
         applicable[a.name] = ids
         notes.extend(why)
@@ -436,7 +507,7 @@ def _superpose_app(problem: Problem, cat: Catalogue, faults: frozenset[str],
     for a in g.actors:
         pats = [cat.pattern(pid) for pid in applicable[a.name]]
         types, layout = slot_layout(pats)
-        owner_key = problem.wcet_key(g.name, a.name)
+        owner_key = problem.wcet_key(g.name, a.name, scenario)
         roles_of_slot: list[dict[str, str]] = [{} for _ in types]
         for p, ks in zip(pats, layout):
             for c, k in zip(p.components, ks):

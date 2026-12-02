@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An input/output card and three channel cards of one core each, every card
+     its own fault containment region: the fewest cards on which TMR channels
+     lie on three cards and the voters off their owner's card. Illustrative,
+     as data/risk/platform.xml: the failure rates are values of the lambda_D
+     column of IEC 61508-6:2010, Table B.10 (5E-07 and 5E-06 per hour), not
+     data of real hardware; prices and memory are illustrative too. -->
+<platform name="uav_cards">
+  <fcr_template name="io" max_instances="1" monetary="10" failure_rate="5e-7">
+    <processor model="core" count="1" max_sil="4" mem="1000"
+               partitionable="false" partition_cost="0">
+      <mode name="default" cycle="1" dynPower="10" area="1" monetary="5"/>
+    </processor>
+  </fcr_template>
+  <fcr_template name="channel" max_instances="3" monetary="10" failure_rate="5e-6">
+    <processor model="core" count="1" max_sil="4" mem="1000"
+               partitionable="false" partition_cost="0">
+      <mode name="default" cycle="1" dynPower="10" area="1" monetary="5"/>
+    </processor>
+  </fcr_template>
+</platform>

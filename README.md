@@ -53,8 +53,14 @@ application on the loss of every fault unit against its process safety time
 modes with failure rates per fault unit, coverage and common cause, gives
 the average frequency of a dangerous failure; a takeover beyond the process
 safety time counts as one, so the figure depends on the mapping
-(`safesadf.evaluate.risk`). The search over variants and the checker for
-designs with modes are designed (see
+(`safesadf.evaluate.risk`). Applications may have scenarios of their own,
+read from SDF3's FSM-SADF files (`safesadf.model.parse_scenario_app`), which
+are combined with the health scenarios. `safesadf analyse` reports the
+periods per mode, latencies, costs, memory and risk of one design, and the
+independent checker re-validates designs with health scenarios with its own
+composition and exact analysis. `data/case_study/` is a UAV with
+mixed-criticality modes and TMR patterns after Medina et al. (SIES 2016). The
+search over variants and over applications with scenarios is designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 
 ## Quick start
@@ -69,6 +75,8 @@ python3 -m venv .venv
 .venv/bin/pytest                         # all tests, including those that call SDF3
 .venv/bin/safesadf search data/problems/rasta_fm_both3.yaml --out runs/both3 \
     --evaluations 20000 --workers 8      # result files and checked front in runs/both3
+.venv/bin/safesadf analyse data/case_study/case_study.yaml \
+    data/case_study/uav.design.json --check   # periods per mode, latency, cost, risk
 ```
 
 ```python

@@ -42,6 +42,8 @@ patterns: ../patterns.yaml           # optional: the pattern catalogue; superpos
 
 `applications`, `platform` and `wcet` are required; any other key is an error.
 `data/problems/` holds one problem file per combination of the shipped inputs.
+An application file of SDF3's `type="fsmsadf"` is an application with
+scenarios of its own ([below](#applications-with-scenarios)).
 
 What reading checks, beyond each file's own format
 ([reasons](design.md#input-checks)):
@@ -72,6 +74,60 @@ is declared identically both times.
 Every malformed input raises `InputError` with a message of the form
 `file: <element name='...'>: what is wrong`, for example
 `app.xml: <channel name='ch'>: srcPort='x': actor 'a' has no such port`.
+
+## Applications with scenarios
+
+An application with scenarios of its own is an SDF3 FSM-SADF file
+(`<sdf3 type="fsmsadf">`), as SDF3 writes and reads it; the reasons are in
+[design.md](design.md#applications-with-scenarios). `data/case_study/uav.fsmsadf.xml`
+is an example; shortened:
+
+```xml
+<sdf3 type="fsmsadf">
+  <applicationGraph name="uav">
+    <fsmsadf>
+      <scenariograph name="g_lo">
+        <actor name="Nav" type="Nav_LO"> <port name="to_stab" type="out" rate="1"/> ... </actor>
+        <channel name="nav_stab" srcActor="Nav" srcPort="to_stab" dstActor="Stab" dstPort="from_nav"/>
+      </scenariograph>
+      <scenariograph name="g_hi"> <actor name="Nav" type="Nav_HI"> ... </scenariograph>
+    </fsmsadf>
+    <fsmsadfProperties>
+      <scenarios> <scenario name="lo" graph="g_lo"/> <scenario name="hi" graph="g_hi"/> </scenarios>
+    </fsmsadfProperties>
+    <fsm initialstate="lo">
+      <state name="lo" scenario="lo"> <transition destination="lo"/> <transition destination="hi"/> </state>
+      <state name="hi" scenario="hi"> ... </state>
+    </fsm>
+  </applicationGraph>
+</sdf3>
+```
+
+| Rule | Reason |
+|---|---|
+| each state executes one scenario, each scenario is executed by one state | states are named by their scenarios in combined scenario names |
+| application and scenario names are identifiers without `__` | `__` joins the parts of a combined scenario (`post_f1__hi`) |
+| each scenario graph is consistent and connected | as for SDF applications |
+| a channel that several graphs share has the same initial tokens in each; an actor has the same state size in each | its tokens persist across scenarios by the channel's name |
+| every scenario is reachable from the initial state | an unreachable scenario is a modelling mistake |
+
+Execution times come from the WCET table. An actor's key in a scenario is
+its name if the table has that key, else its type in that scenario's graph,
+so a file gives an actor a type per scenario (`Nav_LO`, `Nav_HI`) to give it
+times per scenario. The file's `actorProperties` are not used for times;
+their `memory/stateSize` and per-scenario `port` rates are read. Port rates
+may be stated per scenario under `actorProperties`, under
+`defaultProperties`, or on the graph's port. Weakly consistent graphs
+(`finalTokens`, `persistentFinalTokenNames`, `repetitions`) are rejected.
+
+`read_fsmsadf(path)` reads any such file, SDF3's testbench models included,
+with execution times of the default processor, and `FsmSadfFile.to_model()`
+gives its analysis model: initial tokens without a persistent name are kept
+as `free` tokens, as SDF3 treats them
+([design.md](design.md#persistent-tokens-and-parking)).
+
+A problem with such an application is analysed with `safesadf analyse`; the
+decoder and the search refuse it for now.
 
 ## Design file
 
@@ -151,6 +207,19 @@ memory entry and two execution times.
 | `costs` | the integer terms `hardware`, `development`, `partitioning`, `patterns`, `promotion`, `total` ([design.md](design.md#cost-terms-and-sil-provisioning)) |
 | `memory` | one entry per used slot: `slot`, `used` (state of its nodes), `capacity` (its core type's memory) |
 | `execution_times` | per health scenario, the execution time of every bound node on its core |
+| `mode_periods` | optional, designs with health scenarios: per application, the period of every health mode in which it runs (`nominal`, `takeover_<unit>`, `post_<unit>`) |
+| `latency` | optional, designs with health scenarios: per application, the takeover latency on the loss of every fault unit that it survives with an output |
+
+`costs` may be left out when the problem has no cost model; the checker
+then fails its `cost` record. For a design with health scenarios, `period`
+is each group's guaranteed period over every scenario sequence. `safesadf
+analyse --evaluation OUT` writes the file for any design; the example of a
+design with health scenarios (the case study, exact) adds:
+
+```json
+  "mode_periods": {"uav": {"nominal": 45.0, "post_f1": 45.0, "post_f2": 45.0, "post_f3": 45.0}},
+  "latency": {"uav": {"f1": 45.0, "f2": 90.0, "f3": 45.0}}
+```
 
 Reading is as strict as for the design file. Constraint violations are not
 part of the file: they follow from the figures and the problem's bounds.
@@ -185,7 +254,11 @@ of `tests/designs/f_both3.design.json`, shortened:
   values that were looked at.
 
 A figure that could not be computed has a failing record with
-`"computed": false` and the checks that blocked it (`blocked_by`).
+`"computed": false` and the checks that blocked it (`blocked_by`). For a
+design with health scenarios the figures add `mode_periods` (per application
+and mode) and `latency` (per application and unit), as exact fractions and
+values, and the records `scenarios`, `mode_period` and `latency`
+([design.md](design.md#independent-checker)).
 
 ## Search results
 

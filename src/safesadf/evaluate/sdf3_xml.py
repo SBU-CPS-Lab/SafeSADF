@@ -52,10 +52,13 @@ def to_element(model: FsmSadf, outputs: Collection[str] = (),
             for pname, direction, rate in ports[actor]:
                 ET.SubElement(a, "port", name=pname, type=direction, rate=str(rate))
         for i, c in enumerate(s.channels):
+            initial = len(c.tokens) + c.free
             attrs = {"name": c.name, "srcActor": c.src, "srcPort": f"o{i}",
                      "dstActor": c.dst, "dstPort": f"i{i}",
-                     "initialTokens": str(len(c.tokens))}
-            if c.tokens:
+                     "initialTokens": str(initial)}
+            if initial:
+                # SDF3 requires the attribute on every channel with initial
+                # tokens; the tokens beyond the named ones are not persistent
                 attrs["persistentTokenNames"] = ",".join(c.tokens)
             ET.SubElement(g, "channel", attrs)
 

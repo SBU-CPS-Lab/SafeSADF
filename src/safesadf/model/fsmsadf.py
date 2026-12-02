@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -39,8 +39,12 @@ def check_name(kind: str, name: str) -> None:
 class Channel:
     """A channel of a scenario graph.
 
-    ``tokens`` names the channel's initial tokens; their number is the initial
-    token count. ``prod`` and ``cons`` are the production and consumption rates.
+    ``tokens`` names the channel's persistent initial tokens. ``free`` counts
+    initial tokens without a name: SDF3 leaves them out of the scenario's
+    max-plus matrix, so they constrain no firing and do not carry over a
+    scenario switch (SDF3's ``persistentTokenNames=""``; SDF3's own models use
+    them, applications read by SafeSADF do not). ``prod`` and ``cons`` are the
+    production and consumption rates.
     """
     name: str
     src: str
@@ -48,6 +52,7 @@ class Channel:
     tokens: tuple[str, ...] = ()
     prod: int = 1
     cons: int = 1
+    free: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tokens", tuple(self.tokens))
@@ -97,6 +102,9 @@ class Scenario:
             if c.prod < 1 or c.cons < 1:
                 raise ModelError(f"scenario {self.name!r}: channel {c.name!r} needs "
                                  f"positive rates")
+            if not isinstance(c.free, int) or isinstance(c.free, bool) or c.free < 0:
+                raise ModelError(f"scenario {self.name!r}: channel {c.name!r}: the count of "
+                                 f"tokens without a name must be a non-negative integer")
             for t in c.tokens:
                 check_name("token", t)
                 if t in seen_tokens:
@@ -153,6 +161,52 @@ class FsmSadf:
         return FsmSadf(name=f"{self.name}__{scenario}", scenarios=(s,),
                        states=(State("q", scenario, ("q",)),), initial="q",
                        detector=detector)
+
+    def region(self, scenarios: Iterable[str], complete: bool = False
+               ) -> tuple[FsmSadf, ...]:
+        """The model restricted to the states that execute ``scenarios``.
+
+        The transitions are those among these states (with ``complete``,
+        every one of them may follow every other). States that lie on no
+        infinite path within the region are left out. The result holds one
+        model per start state needed to reach every remaining state, in state
+        order; the smallest throughput among them is the region's guaranteed
+        throughput. It is empty when no infinite path stays in the region.
+        """
+        wanted = set(scenarios)
+        inside = [q for q in self.states if q.scenario in wanted]
+        names = [q.name for q in inside]
+        succ = {q.name: tuple(names) if complete else
+                tuple(d for d in q.successors if d in names) for q in inside}
+        live = set(names)
+        changed = True
+        while changed:
+            changed = False
+            for q in sorted(live):
+                if not any(d in live for d in succ[q]):
+                    live.discard(q)
+                    changed = True
+        out: list[FsmSadf] = []
+        covered: set[str] = set()
+        for q in inside:
+            if q.name not in live or q.name in covered:
+                continue
+            reached, stack = {q.name}, [q.name]
+            while stack:
+                for d in succ[stack.pop()]:
+                    if d in live and d not in reached:
+                        reached.add(d)
+                        stack.append(d)
+            covered |= reached
+            states = tuple(State(r.name, r.scenario,
+                                 tuple(d for d in succ[r.name] if d in reached))
+                           for r in inside if r.name in reached)
+            used = {r.scenario for r in states}
+            kept = tuple(s for s in self.scenarios if s.name in used)
+            detector = self.detector if any(self.detector in s.exec_time for s in kept) else None
+            out.append(FsmSadf(name=f"{self.name}__region{len(out)}", scenarios=kept,
+                               states=states, initial=q.name, detector=detector))
+        return tuple(out)
 
     def validate(self) -> None:
         check_name("model", self.name)

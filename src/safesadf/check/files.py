@@ -53,13 +53,16 @@ class EvaluationFile:
     and the execution time of every node per health scenario."""
     problem: str | None
     period: Mapping[str, float]
-    costs: Mapping[str, int]
+    costs: Mapping[str, int] | None
     memory: Mapping[int, tuple[int, int]]
     exec_time: Mapping[str, Mapping[str, int]]
+    mode_periods: Mapping[str, Mapping[str, float]] | None = None
+    latency: Mapping[str, Mapping[str, float]] | None = None
 
     def __post_init__(self) -> None:
-        for name in ("period", "costs", "memory", "exec_time"):
-            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+        for name in ("period", "costs", "memory", "exec_time", "mode_periods", "latency"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict:
@@ -105,8 +108,8 @@ def _str(where: str, x: object) -> str:
     return x
 
 
-def _head(doc: object, fmt: str, keys: tuple[str, ...]) -> dict:
-    doc = _obj("the file", doc, ("format", "version", *keys), ("problem",))
+def _head(doc: object, fmt: str, keys: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    doc = _obj("the file", doc, ("format", "version", *keys), ("problem", *optional))
     if doc["format"] != fmt:
         raise FileFormatError(f"format {doc['format']!r} is not {fmt!r}")
     if not isinstance(doc["version"], int) or isinstance(doc["version"], bool) \
@@ -162,7 +165,8 @@ def read_design(path: str | Path) -> DesignFile:
 
 
 def read_evaluation(path: str | Path) -> EvaluationFile:
-    doc = _head(_load(path), EVALUATION_FORMAT, ("period", "costs", "memory", "execution_times"))
+    doc = _head(_load(path), EVALUATION_FORMAT, ("period", "memory", "execution_times"),
+                ("costs", "mode_periods", "latency"))
     if not isinstance(doc["period"], dict):
         raise FileFormatError("period must be an object")
     period = {}
@@ -170,8 +174,10 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
         if not isinstance(p, (int, float)) or isinstance(p, bool) or not p > 0:
             raise FileFormatError(f"period[{app!r}]: {p!r} is not a positive number")
         period[app] = p
-    c = _obj("costs", doc["costs"], COST_TERMS)
-    costs = {k: _int(f"costs.{k}", c[k]) for k in COST_TERMS}
+    costs = None
+    if "costs" in doc:
+        c = _obj("costs", doc["costs"], COST_TERMS)
+        costs = {k: _int(f"costs.{k}", c[k]) for k in COST_TERMS}
     if not isinstance(doc["memory"], list):
         raise FileFormatError("memory must be a list")
     memory: dict[int, tuple[int, int]] = {}
@@ -190,4 +196,21 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
             raise FileFormatError(f"execution_times[{scenario!r}] must be an object")
         exec_time[scenario] = MappingProxyType(
             {n: _int(f"execution_times[{scenario!r}][{n!r}]", t) for n, t in times.items()})
-    return EvaluationFile(doc.get("problem"), period, costs, memory, exec_time)
+    figures: dict[str, dict | None] = {}
+    for key in ("mode_periods", "latency"):
+        if key not in doc:
+            figures[key] = None
+            continue
+        if not isinstance(doc[key], dict):
+            raise FileFormatError(f"{key} must be an object")
+        found = {}
+        for app, per in doc[key].items():
+            if not isinstance(per, dict):
+                raise FileFormatError(f"{key}[{app!r}] must be an object")
+            for k, v in per.items():
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
+                    raise FileFormatError(f"{key}[{app!r}][{k!r}]: {v!r} is not a number >= 0")
+            found[app] = MappingProxyType(dict(per))
+        figures[key] = found
+    return EvaluationFile(doc.get("problem"), period, costs, memory, exec_time,
+                          figures["mode_periods"], figures["latency"])

@@ -2,7 +2,9 @@
 together, and the YAML file that names them.
 
 A problem file lists the files by key; relative paths are relative to the
-problem file (docs/inputs.md#problem-file)::
+problem file (docs/inputs.md#problem-file). An application file of SDF3 type
+``fsmsadf`` is an application with scenarios of its own
+(docs/inputs.md#applications-with-scenarios)::
 
     name: rasta_mixed                      # optional, default: the file name
     applications: [../apps/c_rasta.hsdf.xml]
@@ -31,12 +33,14 @@ from .catalogue import Catalogue, load_catalogue
 from .constraints import DesignConstraints, parse_constraints
 from .cost import CostModel, CostProfile, parse_cost_model
 from .errors import InputError
+from .fsmsadf_input import ScenarioApplication, is_fsmsadf, parse_scenario_app
 from .platform import Platform, parse_platform
 from .safety import SafetySpec, parse_safety
 from .sdf import SdfActor, SdfGraph, parse_sdf
 from .wcet import WcetTable, parse_wcet
 
 REQUIRED_KEYS = ("applications", "platform", "wcet")
+Application = SdfGraph | ScenarioApplication
 OPTIONAL_KEYS = ("name", "constraints", "safety", "cost_model", "patterns")
 
 
@@ -46,10 +50,11 @@ class Problem:
 
     ``sources`` maps an input (``"platform"``, ``"wcet"``, ...) to the file it
     was read from; it only improves messages and is empty for a problem built
-    in memory.
+    in memory. An application is an :class:`SdfGraph` or, with scenarios of
+    its own, a :class:`ScenarioApplication`.
     """
     name: str
-    applications: tuple[SdfGraph, ...]
+    applications: tuple[Application, ...]
     platform: Platform
     wcet: WcetTable
     constraints: DesignConstraints = DesignConstraints({})
@@ -64,11 +69,44 @@ class Problem:
         self._check()
 
     # ---- lookups ---------------------------------------------------------
-    def application(self, name: str) -> SdfGraph:
+    def application(self, name: str) -> Application:
         for g in self.applications:
             if g.name == name:
                 return g
         raise KeyError(f"no application named {name!r}; have {[g.name for g in self.applications]}")
+
+    def graphs(self, app: str) -> tuple[tuple[str | None, SdfGraph], ...]:
+        """The graphs of an application with the scenario each belongs to:
+        ``((None, graph),)`` for an SDF application, one pair per scenario for
+        an application with scenarios."""
+        a = self.application(app)
+        if isinstance(a, ScenarioApplication):
+            return tuple(a.graphs.items())
+        return ((None, a),)
+
+    @property
+    def has_scenarios(self) -> bool:
+        """Whether an application has scenarios of its own."""
+        return any(isinstance(a, ScenarioApplication) for a in self.applications)
+
+    @property
+    def modal(self) -> bool:
+        """Whether designs of this problem have health scenarios to compose:
+        the catalogue has a template with modes, or an application has
+        scenarios of its own (docs/design.md#modal-problems). The designs of
+        other problems are static: one scenario in which every pattern
+        component fires."""
+        return self.has_scenarios or (self.catalogue is not None and any(
+            p.has_modes for p in self.catalogue.patterns))
+
+    def require_static(self, what: str) -> None:
+        """Raise :class:`InputError` when an application has scenarios: the
+        static decoder, evaluator and search handle SDF applications only."""
+        names = [a.name for a in self.applications if isinstance(a, ScenarioApplication)]
+        if names:
+            raise InputError(f"{what} handles SDF applications only; {names} have scenarios of "
+                             f"their own. Analyse a design of this problem with "
+                             f"`safesadf analyse`")
 
     def required_sil(self, app: str, actor: str) -> int:
         """The SIL the safety specification requires of an actor: its entry
@@ -107,14 +145,29 @@ class Problem:
                              f"{self._src('cost_model')} marks none as default")
         return self.cost_model.profile(name)
 
-    def wcet_key(self, app: str, actor: str) -> str:
-        a = self.application(app).actor(actor)
+    def wcet_key(self, app: str, actor: str, scenario: str | None = None) -> str:
+        """The WCET-table key of an actor: its name when the table has it,
+        else its type. In an application with scenarios the type is the one
+        of the scenario's graph, so ``scenario`` is required there
+        (docs/design.md#applications-with-scenarios)."""
+        application = self.application(app)
+        if isinstance(application, ScenarioApplication):
+            if scenario is None:
+                raise ValueError(f"application {app!r} has scenarios; the WCET key of "
+                                 f"{actor!r} depends on the scenario")
+            a = application.graph(scenario).actor(actor)
+        else:
+            a = application.actor(actor)
         return self.wcet.key_for(a.name, a.type)
 
-    def wcet_of(self, app: str, actor: str, core_type: str, mode: str) -> int | None:
+    def wcet_of(self, app: str, actor: str, core_type: str, mode: str,
+                scenario: str | None = None) -> int | None:
         """The WCET of an actor on a core type in a mode; ``None`` when the
         table has no entry, which forbids the binding."""
-        return self.wcet.get(self.wcet_key(app, actor), core_type, mode)
+        return self.wcet.get(self.wcet_key(app, actor, scenario), core_type, mode)
+
+    def _all_graphs(self) -> list[tuple[str, str | None, SdfGraph]]:
+        return [(a.name, s, g) for a in self.applications for s, g in self.graphs(a.name)]
 
     # ---- checks ----------------------------------------------------------
     def _src(self, key: str) -> str:
@@ -130,13 +183,13 @@ class Problem:
         for n in names:
             if names.count(n) > 1:
                 raise InputError(f"two applications are named {n!r}; names must be unique")
-        for g in self.applications:
+        for _, _, g in self._all_graphs():
             g.repetition_vector()
         self._check_safety()
         self._check_constraints()
-        for g in self.applications:
+        for app, scenario, g in self._all_graphs():
             for a in g.actors:
-                self._check_wcet(g, a)
+                self._check_wcet(app, scenario, a)
         self._check_mode_keys()
 
     def _check_mode_keys(self) -> None:
@@ -148,7 +201,7 @@ class Problem:
             return
         have = self.wcet.task_types()
         owners = sorted({self.wcet.key_for(a.name, a.type)
-                         for g in self.applications for a in g.actors})
+                         for _, _, g in self._all_graphs() for a in g.actors})
         for p in self.catalogue.patterns:
             if not p.has_modes:
                 continue
@@ -186,20 +239,22 @@ class Problem:
             raise InputError(f"{self._src('constraints')}: names {sorted(named)}, "
                              f"none of which is an application of this problem {sorted(have)}")
         # The takeover latency is measured at the application's sinks.
-        for g in self.applications:
-            if self.constraints.pst(g.name) is not None and not g.sinks:
-                raise InputError(f"{self._src('constraints')}: application {g.name!r} has a "
-                                 f"process_safety_time but no sink actor (every actor has a "
-                                 f"channel to another), so its output time is not defined")
+        for app, scenario, g in self._all_graphs():
+            if self.constraints.pst(app) is not None and not g.sinks:
+                where = "" if scenario is None else f" in scenario {scenario!r}"
+                raise InputError(f"{self._src('constraints')}: application {app!r} has a "
+                                 f"process_safety_time but no sink actor{where} (every actor "
+                                 f"has a channel to another), so its output time is not defined")
 
-    def _check_wcet(self, graph: SdfGraph, actor: SdfActor) -> None:
+    def _check_wcet(self, app: str, scenario: str | None, actor: SdfActor) -> None:
         key = self.wcet.key_for(actor.name, actor.type)
         for ct in self.platform.core_types:
             if any(self.wcet.get(key, ct.model, m.name) is not None for m in ct.modes):
                 return
         first = self.platform.core_types[0]
+        where = "" if scenario is None else f" in scenario {scenario!r}"
         raise InputError(
-            f"{self._src('wcet')}: no WCET for actor {graph.name}.{actor.name} (key {key!r}) on "
+            f"{self._src('wcet')}: no WCET for actor {app}.{actor.name}{where} (key {key!r}) on "
             f"any core type of platform {self.platform.name!r}, so it cannot be bound anywhere. "
             f'Add <mapping task_type="{key}"><wcet processor="{first.model}" '
             f'mode="{first.modes[0].name}" wcet="..."/></mapping>')
@@ -233,7 +288,8 @@ def load_problem(path: str | Path) -> Problem:
             raise InputError("'name' must be a string", path=str(path))
         return Problem(
             name=name,
-            applications=tuple(parse_sdf(f) for f in app_files),
+            applications=tuple(parse_scenario_app(f) if is_fsmsadf(f) else parse_sdf(f)
+                               for f in app_files),
             platform=parse_platform(sources["platform"]),
             wcet=parse_wcet(sources["wcet"]),
             constraints=parse_constraints(sources["constraints"]) if "constraints" in sources

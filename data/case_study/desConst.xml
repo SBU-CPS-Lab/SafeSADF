@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Period bound in ms: the graph period of 50 ms of Medina et al., Sec. IV.A,
+     in both modes. The process safety time (100 ms, two periods) is
+     illustrative. -->
+<designConstraints>
+  <constraint app_name="uav" period="50" process_safety_time="100"/>
+  <constraint app_name="video" period="50"/>
+</designConstraints>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Execution times in ms. Source: Medina, Borde, Pautet, SIES 2016, Sec. IV.A
+     (README.md): C(LO) = 10 for Nav and Stab, 5 for the voters and for every
+     LO task (Avoid, Log, Shar, Video); C(HI) = 20 for Nav and Stab, 5 for the
+     voters. The replicas of a TMR channel run the owner's program and take its
+     key (an assumption, README.md). Processor "default" applies to every
+     core type. -->
+<WCET_table>
+  <mapping task_type="Nav_LO"><wcet processor="default" mode="default" wcet="10"/></mapping>
+  <mapping task_type="Nav_HI"><wcet processor="default" mode="default" wcet="20"/></mapping>
+  <mapping task_type="Stab_LO"><wcet processor="default" mode="default" wcet="10"/></mapping>
+  <mapping task_type="Stab_HI"><wcet processor="default" mode="default" wcet="20"/></mapping>
+  <mapping task_type="voter_Stab_LO"><wcet processor="default" mode="default" wcet="5"/></mapping>
+  <mapping task_type="voter_Stab_HI"><wcet processor="default" mode="default" wcet="5"/></mapping>
+  <mapping task_type="voter_Avoid"><wcet processor="default" mode="default" wcet="5"/></mapping>
+  <mapping task_type="Avoid"><wcet processor="default" mode="default" wcet="5"/></mapping>
+  <mapping task_type="Log"><wcet processor="default" mode="default" wcet="5"/></mapping>
+  <mapping task_type="Shar"><wcet processor="default" mode="default" wcet="5"/></mapping>
+  <mapping task_type="Video"><wcet processor="default" mode="default" wcet="5"/></mapping>
+</WCET_table>

@@ -1,0 +1,162 @@
+"""The analysis of one design with health scenarios: per-mode timing,
+takeover latency, cost, memory and risk.
+
+See docs/design.md#analysis-of-a-design. :func:`analyse` combines
+:func:`~safesadf.evaluate.timing.mode_timing`, the cost terms of
+:mod:`~safesadf.evaluate.cost` and :func:`~safesadf.evaluate.risk.risk`; it
+is what ``safesadf analyse`` reports. A design keeps every node on one slot
+in all its scenarios, so the costs and the memory are those of the nodes
+bound in some scenario, priced as in the static case:
+
+* a node's development cost uses the largest baseline of its task type over
+  the graphs that hold it (an actor of an application with scenarios may
+  have a type per scenario);
+* a slot's memory is the sum of the largest state size of each node bound to
+  it.
+
+:meth:`Analysis.to_dict` is the evaluation file
+(docs/inputs.md#evaluation-file) with the keys ``mode_periods`` and
+``latency``, which the independent checker compares with its exact figures.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+
+from safesadf.design import Design, Violation, split_node
+from safesadf.evaluate.backend import AnalysisBackend
+from safesadf.evaluate.cost import Costs, NodeDemand, costs
+from safesadf.evaluate.evaluator import EVALUATION_FORMAT, EVALUATION_VERSION
+from safesadf.evaluate.risk import Risk, risk
+from safesadf.evaluate.timing import ModeTiming, mode_timing
+from safesadf.model.hsdf import HsdfGraph
+from safesadf.model.problem import Problem
+from safesadf.patterns.modes import HealthModel
+from safesadf.patterns.superpose import Superposition
+
+__all__ = ["Analysis", "analyse"]
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """The figures of a design with health scenarios.
+
+    ``costs`` is ``None`` when the problem has no cost model, ``risk`` when
+    it was not asked for; ``memory`` maps every used slot to (memory needed,
+    memory of the core type); ``violations`` are the timing violations and
+    those of memory.
+    """
+    problem: str
+    timing: ModeTiming
+    costs: Costs | None
+    memory: Mapping[int, tuple[int, int]]
+    violations: tuple[Violation, ...]
+    risk: Risk | None = None
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "memory", MappingProxyType(dict(self.memory)))
+        object.__setattr__(self, "violations", tuple(self.violations))
+
+    @property
+    def feasible(self) -> bool:
+        return not self.violations
+
+    def to_dict(self) -> dict:
+        """The evaluation file as plain data (docs/inputs.md#evaluation-file)."""
+        t = self.timing
+        apps = [a for g in t.groups for a in g.applications]
+        doc: dict = {"format": EVALUATION_FORMAT, "version": EVALUATION_VERSION,
+                     "problem": self.problem,
+                     "period": {a: t.period(a) for a in sorted(apps)}}
+        if self.costs is not None:
+            c = self.costs
+            doc["costs"] = {"hardware": c.hardware, "development": c.development,
+                            "partitioning": c.partitioning, "patterns": c.patterns,
+                            "promotion": c.promotion, "total": c.total}
+        doc["memory"] = [{"slot": s, "used": u, "capacity": cap}
+                         for s, (u, cap) in sorted(self.memory.items())]
+        doc["execution_times"] = {s: dict(sorted(x.items()))
+                                  for s, x in sorted(t.exec_time.items())}
+        doc["mode_periods"] = {a: t.mode_periods(a) for a in sorted(apps)}
+        doc["latency"] = {a: t.latency(a) for a in sorted(apps) if t.latency(a)}
+        return doc
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2) + "\n"
+
+    def save(self, path: str | Path) -> None:
+        """Write the evaluation file."""
+        Path(path).write_text(self.to_json())
+
+
+def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = None,
+            superposition: Superposition | None = None, latency: bool = True,
+            with_risk: bool = True) -> Analysis:
+    """Per-mode timing, takeover latency (unless ``latency`` is false),
+    costs, memory and, if ``with_risk``, the risk figure of a design with
+    health scenarios (one scenario is a static design).
+
+    Raises :class:`~safesadf.design.DesignMismatch` when the design does not
+    fit the problem, :class:`~safesadf.model.errors.InputError` when the risk
+    figure lacks a parameter, and the back end's exceptions when the
+    analysis fails.
+    """
+    if backend is None:
+        from safesadf.evaluate.sdf3_backend import Sdf3Backend
+        backend = Sdf3Backend()
+    timing = mode_timing(problem, design, backend, superposition, latency=latency)
+    health = timing.health
+    binding: dict[str, int] = {}
+    for name in design.scenarios:
+        binding.update(design.binding(name))
+
+    state, baseline = _node_figures(problem, health)
+    memory = {s: [0, problem.platform.slots[s].core_type.mem] for s in design.cores}
+    for node, slot in binding.items():
+        memory[slot][0] += state[node]
+    violations = list(timing.violations)
+    for s, (used, cap) in sorted(memory.items()):
+        if used > cap:
+            violations.append(Violation("memory", f"slot {s}", used - cap))
+
+    found_costs = None
+    if problem.cost_model is not None:
+        demands = []
+        for node, slot in binding.items():
+            app = split_node(node)[0]
+            owner = health.roles[_parent(health, node)].actor
+            demands.append(NodeDemand(node, slot, problem.required_sil(app, split_node(owner)[1]),
+                                      baseline[node]))
+        found_costs = costs(problem, design.cores, demands,
+                            {a: pc.pattern for a, pc in design.patterns.items()})
+    found_risk = risk(problem, design, timing, backend, superposition) if with_risk else None
+    return Analysis(problem.name, timing, found_costs,
+                    {s: (u, c) for s, (u, c) in memory.items()}, tuple(violations), found_risk)
+
+
+def _parent(health: HealthModel, copy: str) -> str:
+    for node, copies in health.copies.items():
+        if copy in copies:
+            return node
+    raise KeyError(f"{copy} is a copy of no node")
+
+
+def _node_figures(problem: Problem, health: HealthModel
+                  ) -> tuple[dict[str, int], dict[str, int]]:
+    """Per firing copy (``app.copy``): the largest state size and the largest
+    development baseline over the graphs that hold it."""
+    state: dict[str, int] = {}
+    baseline: dict[str, int] = {}
+    model = problem.cost_model
+    for app, graphs in health.graphs.items():
+        for g in ([graphs] if isinstance(graphs, HsdfGraph) else list(graphs.values())):
+            for n in g.nodes:
+                copy = f"{app}.{n.name}"
+                state[copy] = max(state.get(copy, 0), n.state_size)
+                if model is not None:
+                    baseline[copy] = max(baseline.get(copy, 0), model.baseline_cost(n.type))
+    return state, baseline

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The Video task of Medina et al. (README.md): a LO task without channels
+     in Fig. 1, so an application of its own, which runs in every mode. -->
+<sdf3 version="1.0" type="sdf">
+  <applicationGraph name="video">
+    <sdf name="video" type="Video">
+      <actor name="Video" type="Video"/>
+    </sdf>
+  </applicationGraph>
+</sdf3>

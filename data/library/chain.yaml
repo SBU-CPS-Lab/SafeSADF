@@ -6,3 +6,4 @@ wcet: WCETs.xml
 constraints: desConst.xml
 safety: safety.xml
 patterns: ../patterns_modes.yaml
+cost_model: ../cost_model.xml

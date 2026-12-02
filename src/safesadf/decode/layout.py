@@ -163,6 +163,7 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
     """The genome layout of ``problem``. ``superposition`` is the problem's
     superposition; it is required when the problem has a pattern catalogue
     and ignored otherwise."""
+    problem.require_static("the genome decoder")
     if problem.catalogue is not None and superposition is None:
         raise ValueError("the problem has a pattern catalogue: pass its superposition")
     cost_model = problem.cost_model

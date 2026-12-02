@@ -313,13 +313,13 @@ def test_product_with_the_application_machine() -> None:
     app = StateMachine({"a": ("a", "b"), "b": ("a",)}, "a")
     both, parts = product([health, app])
     assert len(both.states) <= 2 * len(health.states)
-    assert both.initial == "nominal_a"
+    assert both.initial == "nominal__a"
     for s, succ in both.transitions.items():
         h, a = parts[s]
         assert {parts[t] for t in succ} == {(h2, a2) for h2 in health.transitions[h]
                                             for a2 in app.transitions[a]}
     assert sorted(both.states) == sorted(
-        f"{h}_{a}" for h in health.states for a in app.states)
+        f"{h}__{a}" for h in health.states for a in app.states)
 
 
 # ---------------------------------------------------------------------------

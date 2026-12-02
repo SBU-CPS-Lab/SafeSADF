@@ -13,16 +13,24 @@ from pathlib import Path
 
 import pytest
 
+from safesadf.design import Design
 from safesadf.model import (
     InputError, Problem, SdfActor, SdfChannel, SdfGraph, load_problem, parse_constraints,
     parse_cost_model, parse_platform, parse_safety, parse_sdf, parse_wcet,
 )
+from safesadf.model.fsmsadf_input import is_fsmsadf, parse_scenario_app
+
+
+def parse_sdf3(path: Path):
+    """An SDF graph, or an application with scenarios (``type="fsmsadf"``)."""
+    return parse_scenario_app(path) if is_fsmsadf(path) else parse_sdf(path)
+
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
 # root element of an input file -> its parser
 PARSERS = {
-    "sdf3": parse_sdf,
+    "sdf3": parse_sdf3,
     "platform": parse_platform,
     "WCET_table": parse_wcet,
     "safety": parse_safety,
@@ -66,7 +74,14 @@ def test_every_problem_file_loads(path: Path) -> None:
 
 def test_data_has_no_file_that_the_tests_ignore() -> None:
     kinds = {p.suffix for p in DATA.rglob("*") if p.is_file()}
-    assert kinds == {".xml", ".yaml", ".md"}
+    assert kinds == {".xml", ".yaml", ".md", ".json"}
+
+
+@pytest.mark.parametrize("path", sorted(DATA.rglob("*.json")),
+                         ids=lambda p: str(p.relative_to(DATA)))
+def test_every_json_file_in_data_is_a_design(path: Path) -> None:
+    # the designs are checked against their problems in tests/test_check_modes.py
+    assert Design.load(path).scenarios
 
 
 SAFEDSE = os.environ.get("SAFEDSE")

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Illustrative (README.md). The SILs make the patterns of Medina's Fig. 1
+     the admissible ones: TMR (SIL 3 to 4 in data/patterns_modes.yaml) for
+     Avoid and Stab, `none` (SIL 0 to 1) for the others. Log and Shar only
+     record and share data, so their loss is tolerated (`drop`); the loss of
+     any other unprotected actor stops its application (`fail_safe`). A fault
+     takes one card. The risk parameters are those of data/risk/safety.xml:
+     the parameter columns of IEC 61508-6:2010, Tables B.10 to B.13. -->
+<safety fault_model="random_hw" fault_unit="fcr">
+  <default sil="0" loss="fail_safe"/>
+  <actor name="Avoid" sil="3"/>
+  <actor name="Stab" sil="3"/>
+  <actor name="Nav" sil="1"/>
+  <actor name="Log" loss="drop"/>
+  <actor name="Shar" loss="drop"/>
+  <risk coverage="0.9" beta="0.02" beta_detected="0.01" mission_time="87600"
+        repair_time="8" proof_test_interval="8760"/>
+</safety>

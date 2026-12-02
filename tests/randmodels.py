@@ -25,7 +25,8 @@ def to_plain(model: FsmSadf) -> dict:
             s.name: {
                 "actors": dict(s.exec_time),
                 "channels": [{"name": c.name, "src": c.src, "dst": c.dst, "prod": c.prod,
-                              "cons": c.cons, "tokens": list(c.tokens)} for c in s.channels],
+                              "cons": c.cons, "tokens": list(c.tokens), "free": c.free}
+                             for c in s.channels],
             } for s in model.scenarios},
         "states": {q.name: {"scenario": q.scenario, "next": list(q.successors)}
                    for q in model.states},

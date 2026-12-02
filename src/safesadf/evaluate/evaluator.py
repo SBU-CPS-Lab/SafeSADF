@@ -219,6 +219,7 @@ class Evaluator:
 
     def _resolve(self, problem: Problem, design: Design,
                  superposition: Superposition | None) -> _Static:
+        problem.require_static("the static evaluator")
         if len(design.scenarios) != 1:
             raise DesignMismatch(f"the design has health scenarios {sorted(design.scenarios)}; "
                                  f"only static designs (one health scenario) are evaluated "

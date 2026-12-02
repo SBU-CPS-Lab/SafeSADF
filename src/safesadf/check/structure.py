@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import gcd, lcm
 
-from .inputs import OWNER, OWNER_PLACEHOLDER, App, Pattern, Problem, Slot
+from .inputs import OWNER, OWNER_PLACEHOLDER, App, Pattern, Problem, ScenarioApp, Slot
 
 NO_PATTERN = "none"
 
@@ -54,12 +54,15 @@ class SdfNode:
 @dataclass(frozen=True)
 class Edge:
     """A channel of the active graph (``prod``/``cons`` rates) or of the
-    unfolded graph (both 1)."""
+    unfolded graph (both 1). ``name`` identifies its tokens across the
+    scenarios of an application: an application channel by its name, a
+    pattern's edge by its actor and roles."""
     src: str
     dst: str
     prod: int
     cons: int
     tokens: int
+    name: str = ""
 
 
 @dataclass(frozen=True)
@@ -148,7 +151,8 @@ def unfold(channels: tuple[Edge, ...], q: Mapping[str, int]) -> tuple[Edge, ...]
                 back = -(s // per_iteration)
                 producer = (s % per_iteration) // c.prod
                 out.append(Edge(copy_name(c.src, producer, q[c.src]),
-                                copy_name(c.dst, j, q[c.dst]), 1, 1, back))
+                                copy_name(c.dst, j, q[c.dst]), 1, 1, back,
+                                f"{c.name}/{j}.{i}"))
     return tuple(out)
 
 
@@ -181,7 +185,7 @@ class Patterns:
         for app in problem.apps:
             names = {a.name for a in app.actors}
             for a in app.actors:
-                ok = self._decide(app, a.name)
+                ok = self._common(app, a.name)
                 self._admissible[(app.name, a.name)] = ok
                 self._slots[(app.name, a.name)] = self._layout(ok)
                 for (pid, role), k in self._slots[(app.name, a.name)].items():
@@ -198,6 +202,16 @@ class Patterns:
         if pid in self._admissible[(app, actor)]:
             return None
         return self._why.get((app, actor, pid), f"pattern {pid!r} is not in the catalogue")
+
+    def _common(self, app: App | ScenarioApp, actor: str) -> tuple[str, ...]:
+        """The patterns admissible in every scenario graph that holds the
+        actor (docs/design.md#applications-with-scenarios)."""
+        found = [set(self._decide(g, actor)) for _, g in app.graphs
+                 if any(a.name == actor for a in g.actors)]
+        both = set.intersection(*found)
+        if self.problem.catalogue is None:
+            return (NO_PATTERN,)
+        return tuple(p.id for p in self.problem.catalogue if p.id in both)
 
     def _decide(self, app: App, actor: str) -> tuple[str, ...]:
         p = self.problem
@@ -216,7 +230,7 @@ class Patterns:
             if why is None:
                 chosen.append(pat.id)
             else:
-                self._why[(app.name, actor, pat.id)] = why
+                self._why.setdefault((app.name, actor, pat.id), why)
         return tuple(chosen)
 
     def role_keys(self, app: App, actor: str, pat: Pattern) -> dict[str, str]:
@@ -291,9 +305,11 @@ class Patterns:
         return slot_name(actor, self._slots[(app, actor)][(pid, role)])
 
     # ---- active graph ----------------------------------------------------
-    def active(self, app_name: str, choice: Mapping[str, str]) -> Active:
-        """The application with the chosen patterns applied, unfolded.
-        ``choice`` gives every actor an admissible pattern.
+    def active(self, app_name: str, choice: Mapping[str, str],
+               scenario: str | None = None) -> Active:
+        """The application with the chosen patterns applied, unfolded: for an
+        application with scenarios, the graph of ``scenario``. ``choice``
+        gives every actor an admissible pattern.
 
         A pattern adds its components, its edges, and a copy of every channel
         into the owner for each role in its ``input_fanout``. When the
@@ -302,7 +318,8 @@ class Patterns:
         pattern's own edges still leave the owner
         (docs/design.md#guarded-superposition)."""
         p = self.problem
-        app = p.app(app_name)
+        whole = p.app(app_name)
+        app = whole.scenarios[scenario] if isinstance(whole, ScenarioApp) else whole
         nodes: dict[str, SdfNode] = {}
         for a in app.actors:
             nodes[a.name] = SdfNode(a.name, a.name, OWNER, choice[a.name], p.wcet_key(a), a.type,
@@ -316,7 +333,11 @@ class Patterns:
                 return actor
             return self.node(app.name, actor, pat.id, pat.output_from)
 
-        channels = [Edge(producer(c.src), c.dst, c.prod, c.cons, c.tokens) for c in app.channels]
+        def cname(i: int, c) -> str:
+            return c.name or f"ch{i}"
+
+        channels = [Edge(producer(c.src), c.dst, c.prod, c.cons, c.tokens, cname(i, c))
+                    for i, c in enumerate(app.channels)]
         pairs: list[Pair] = []
         for a in app.actors:
             pat = pats[a.name]
@@ -328,13 +349,14 @@ class Patterns:
                 nodes[n] = SdfNode(n, a.name, role, pat.id, keys[role], keys[role], a.state)
             for src, dst, tokens in pat.edges:
                 channels.append(Edge(self.node(app.name, a.name, pat.id, src),
-                                     self.node(app.name, a.name, pat.id, dst), 1, 1, tokens))
+                                     self.node(app.name, a.name, pat.id, dst), 1, 1, tokens,
+                                     f"{a.name}:{src}>{dst}"))
             for role in pat.fanout:
-                for c in app.channels:
+                for i, c in enumerate(app.channels):
                     if c.dst == a.name:
                         channels.append(Edge(producer(c.src),
                                              self.node(app.name, a.name, pat.id, role),
-                                             c.prod, c.cons, c.tokens))
+                                             c.prod, c.cons, c.tokens, f"{cname(i, c)}>{role}"))
             for pl in pat.placement:
                 if pl.fault is not None and pl.fault not in self.faults:
                     continue

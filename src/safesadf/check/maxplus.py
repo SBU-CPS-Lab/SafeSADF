@@ -13,12 +13,16 @@ Input is plain data::
              "channels": [{"src": "<actor>", "dst": "<actor>",
                            "prod": 1, "cons": 1,              # optional, default 1
                            "tokens": ["<token>", ...],        # optional, head first
+                           "free": 0,                         # optional, see below
                            "name": "<channel>"}]}},           # optional
      "states": {"<state>": {"scenario": "<scenario>", "next": ["<state>", ...]}},
      "initial": "<state>"}
 
-Every initial token has a name. A token with the same name in two scenarios
-is the same token: it keeps its time when one scenario follows the other.
+Every persistent initial token has a name. A token with the same name in two
+scenarios is the same token: it keeps its time when one scenario follows the
+other. ``free`` counts further initial tokens without a name, behind the named
+ones; as in SDF3, which leaves them out of the scenario's matrix, they
+constrain no firing and are not carried over.
 
 Semantics (the same as SDF3's max-plus automaton):
 
@@ -47,13 +51,15 @@ semantics for ``--algo latency-regex``: the firings of one output actor are
 numbered from 0 over a scenario sequence; with every initial token available
 at time 0, the latency relative to a reference period ``mu`` is the largest
 difference between the completion of output ``k`` and ``k * mu``, over every
-sequence of the set ``repeat* then forever^omega``. Each scenario contributes
+sequence of the set ``repeat* then forever^omega``, where each element may
+also be a set of scenarios, any of which may take its place (SDF3's ``(a+b)``).
+Each scenario contributes
 its token matrix ``M`` and the completion vectors of its output firings.
 Subtracting ``n * mu`` from ``M`` for a scenario with ``n`` outputs keeps the
 token times relative to the reference; the supremum over any number of
-repetitions of a scenario then exists exactly when that normalised matrix has
-no cycle of positive weight, that is when the scenario's period is at most
-``n * mu``.
+repetitions of a scenario (or of any sequence of the scenarios of a set)
+then exists exactly when the normalised matrices have no cycle of positive
+weight, that is, for a single scenario, when its period is at most ``n * mu``.
 """
 from __future__ import annotations
 
@@ -89,16 +95,16 @@ class Undefined(ValueError):
 # Input
 # --------------------------------------------------------------------------
 class _Channel:
-    __slots__ = ("name", "src", "dst", "prod", "cons", "tokens")
+    __slots__ = ("name", "src", "dst", "prod", "cons", "tokens", "free")
 
     def __init__(self, name: str, src: str, dst: str, prod: int, cons: int,
-                 tokens: tuple[str, ...]) -> None:
+                 tokens: tuple[str, ...], free: int = 0) -> None:
         self.name, self.src, self.dst = name, src, dst
-        self.prod, self.cons, self.tokens = prod, cons, tokens
+        self.prod, self.cons, self.tokens, self.free = prod, cons, tokens, free
 
 
 _SCENARIO_KEYS = {"actors", "channels"}
-_CHANNEL_KEYS = {"src", "dst", "prod", "cons", "tokens", "name"}
+_CHANNEL_KEYS = {"src", "dst", "prod", "cons", "tokens", "free", "name"}
 _STATE_KEYS = {"scenario", "next"}
 _MODEL_KEYS = {"scenarios", "states", "initial"}
 
@@ -156,8 +162,11 @@ def _read_scenario(name: str, data: object) -> tuple[dict[str, Value], list[_Cha
             if t in seen_tokens:
                 raise InvalidModel(f"{where}: token {t!r} appears twice")
             seen_tokens.add(t)
+        free = ch.get("free", 0)
+        if not isinstance(free, int) or isinstance(free, bool) or free < 0:
+            raise InvalidModel(f"{cwhere}: 'free' must be a non-negative integer, got {free!r}")
         channels.append(_Channel(cname, src, dst, _rate(cwhere, ch.get("prod", 1)),
-                                 _rate(cwhere, ch.get("cons", 1)), tokens))
+                                 _rate(cwhere, ch.get("cons", 1)), tokens, free))
     return actors, channels
 
 
@@ -216,7 +225,10 @@ def _iteration(name: str, actors: Mapping[str, Value], channels: list[_Channel],
     """The scenario's matrix, and the completion vector of every firing of
     ``output`` in firing order."""
     q = _repetition_vector(name, actors, channels)
-    queues: list[deque[Vector]] = [deque({t: 0} for t in c.tokens) for c in channels]
+    # named tokens at their own time, free tokens at minus infinity (no entry)
+    queues: list[deque[Vector]] = [deque([*({t: 0} for t in c.tokens), *({} for _ in
+                                                                         range(c.free))])
+                                   for c in channels]
     inputs: dict[str, list[tuple[int, int]]] = {a: [] for a in actors}
     produce: dict[str, list[tuple[int, int]]] = {a: [] for a in actors}
     for i, c in enumerate(channels):
@@ -250,10 +262,10 @@ def _iteration(name: str, actors: Mapping[str, Value], channels: list[_Channel],
 
     matrix: Matrix = {}
     for c, queue in zip(channels, queues):
-        if len(queue) != len(c.tokens):
+        if len(queue) != len(c.tokens) + c.free:
             raise AssertionError(f"scenario {name!r}, channel {c.name!r}: "
                                  f"{len(queue)} tokens after an iteration, "
-                                 f"{len(c.tokens)} before")
+                                 f"{len(c.tokens) + c.free} before")
         for token, vector in zip(c.tokens, queue):
             matrix[token] = vector
     return matrix, outputs
@@ -525,18 +537,32 @@ def _lateness(outputs: list[Vector], y: Vector, mu: Fraction) -> Fraction | None
     return best
 
 
+def _group(where: str, value: object) -> tuple[str, ...]:
+    """One element of a sequence: a scenario, or a non-empty list of them."""
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, (list, tuple)) and value and all(isinstance(v, str) for v in value):
+        if len(set(value)) != len(value):
+            raise InvalidModel(f"sequence: {where} names a scenario twice")
+        return tuple(value)
+    raise InvalidModel(f"sequence: {where} must be a scenario or a non-empty list of "
+                       f"scenarios, got {value!r}")
+
+
 def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fraction:
     """Latency of the firings of ``output`` over the scenario sequences
     ``repeat* then forever^omega`` relative to a periodic reference of
     ``period``, with every initial token at time 0 (the module docstring has
     the semantics; it is SDF3's ``--algo latency-regex``).
 
-    ``sequence`` is ``{"repeat": <scenario> or None, "then": [<scenario>, ...],
-    "forever": <scenario>}``. The state machine of ``model`` is validated but
-    not used. Raises :class:`Undefined` when ``repeat`` or ``forever`` has a
-    period above its number of outputs times ``period``, :class:`Deadlock`
-    when a scenario of the sequence deadlocks, and :class:`InvalidModel` when
-    no output firing depends on an initial token.
+    ``sequence`` is ``{"repeat": <element> or None, "then": [<element>, ...],
+    "forever": <element>}``, where an element is a scenario or a list of
+    scenarios (any one of which takes that place). The state machine of
+    ``model`` is validated but not used. Raises :class:`Undefined` when the
+    repeated or the final element can repeat with a period above its number
+    of outputs times ``period``, :class:`Deadlock` when a scenario of the
+    sequence deadlocks, and :class:`InvalidModel` when no output firing
+    depends on an initial token.
     """
     m = _Model(model)
     _keys("sequence", sequence, _SEQUENCE_KEYS, _SEQUENCE_KEYS)
@@ -545,21 +571,27 @@ def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fr
         raise InvalidModel(f"the reference period must be a positive int or Fraction, "
                            f"got {period!r}")
     mu = Fraction(period)
-    repeat = sequence["repeat"]
-    then = list(sequence["then"])
-    forever = sequence["forever"]
-    names = ([] if repeat is None else [repeat]) + then + [forever]
-    for s in names:
-        if s not in m.scenarios:
-            raise InvalidModel(f"the sequence names scenario {s!r}, which the model lacks")
-    if not any(output in m.scenarios[s][0] for s in names):
+    if not isinstance(sequence["then"], (list, tuple)):
+        raise InvalidModel("sequence: 'then' must be a list")
+    repeat = None if sequence["repeat"] is None else _group("'repeat'", sequence["repeat"])
+    then = [_group(f"'then' element {i}", g) for i, g in enumerate(sequence["then"])]
+    forever = _group("'forever'", sequence["forever"])
+    groups = ([] if repeat is None else [repeat]) + then + [forever]
+    for g in groups:
+        for s in g:
+            if s not in m.scenarios:
+                raise InvalidModel(f"the sequence names scenario {s!r}, which the model lacks")
+    if not any(output in m.scenarios[s][0] for g in groups for s in g):
         raise InvalidModel(f"output actor {output!r} is in no scenario of the sequence")
     steps = ([] if repeat is None else [repeat, repeat]) + then + [forever, forever]
-    for a, b in zip(steps, steps[1:]):
-        here, there = _token_set(m.scenarios[a][1]), _token_set(m.scenarios[b][1])
-        if here != there:
-            raise InvalidModel(f"scenarios {a!r} and {b!r} follow each other in the sequence "
-                               f"but hold different tokens ({sorted(here ^ there)})")
+    for ga, gb in zip(steps, steps[1:]):
+        for a in ga:
+            for b in gb:
+                here, there = _token_set(m.scenarios[a][1]), _token_set(m.scenarios[b][1])
+                if here != there:
+                    raise InvalidModel(f"scenarios {a!r} and {b!r} follow each other in the "
+                                       f"sequence but hold different tokens "
+                                       f"({sorted(here ^ there)})")
 
     cache: dict[str, tuple[Matrix, list[Vector]]] = {}
 
@@ -569,18 +601,28 @@ def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fr
             cache[s] = _iteration(s, actors, channels, output)
         return cache[s]
 
-    def star(s: str, y: Vector) -> Vector:
+    def star(group: tuple[str, ...], y: Vector) -> Vector:
         """The token times after any number (zero included) of iterations of
-        ``s``, as the maximum over that number."""
-        matrix, outs = iteration(s)
-        shift = len(outs) * mu
-        mean = max_cycle_mean(_matrix_graph(matrix))
-        if mean is not None and mean > shift:
-            raise Undefined(f"scenario {s!r} repeats in the sequence with period {mean}, "
-                            f"above {len(outs)} output(s) times the reference period {mu}: "
-                            f"the latency has no bound")
-        for _ in range(len(matrix) + len(y) + 2):
-            step = _max(y, _apply(matrix, y, shift))
+        the scenarios of ``group``, in any order, as the maximum over them."""
+        normalised: dict[str, list[tuple[str, Value]]] = {}
+        for s in group:
+            matrix, outs = iteration(s)
+            shift = len(outs) * mu
+            for r, row in matrix.items():
+                normalised.setdefault(r, [])
+                for c, w in row.items():
+                    normalised.setdefault(c, []).append((r, w - shift))
+        mean = max_cycle_mean(normalised)
+        if mean is not None and mean > 0:
+            names = group[0] if len(group) == 1 else "(" + "+".join(group) + ")"
+            raise Undefined(f"scenario {names!r} repeats in the sequence with a period above "
+                            f"its output(s) times the reference period {mu} (excess {mean} "
+                            f"per output period): the latency has no bound")
+        for _ in range(len(normalised) + len(y) + 2):
+            step = y
+            for s in group:
+                matrix, outs = iteration(s)
+                step = _max(step, _apply(matrix, y, len(outs) * mu))
             if step == y:
                 return y
             y = step
@@ -588,20 +630,23 @@ def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fr
 
     best: Fraction | None = None
 
-    def visit(s: str, y: Vector) -> Vector:
+    def visit(group: tuple[str, ...], y: Vector) -> Vector:
         nonlocal best
-        matrix, outs = iteration(s)
-        late = _lateness(outs, y, mu)
-        if late is not None and (best is None or late > best):
-            best = late
-        return _apply(matrix, y, len(outs) * mu)
+        out: Vector = {}
+        for s in group:
+            matrix, outs = iteration(s)
+            late = _lateness(outs, y, mu)
+            if late is not None and (best is None or late > best):
+                best = late
+            out = _max(out, _apply(matrix, y, len(outs) * mu))
+        return out
 
-    y: Vector = {t: 0 for t in _token_set(m.scenarios[names[0]][1])}
+    y: Vector = {t: 0 for t in _token_set(m.scenarios[groups[0][0]][1])}
     if repeat is not None:
         y = star(repeat, y)
         visit(repeat, y)                    # outputs of every repetition
-    for s in then:
-        y = visit(s, y)
+    for g in then:
+        y = visit(g, y)
     visit(forever, star(forever, y))
     if best is None:
         raise InvalidModel(f"no firing of {output!r} depends on an initial token")

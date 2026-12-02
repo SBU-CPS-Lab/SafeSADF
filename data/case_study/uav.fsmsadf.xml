@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The UAV control function of Medina, Borde, Pautet, "Availability
+     analysis for synchronous data-flow graphs in mixed-criticality systems",
+     IEEE SIES 2016, Fig. 1. README.md gives the sources of every element and
+     the deviations.
+
+     Two scenarios, the criticality modes of the paper (Sec. IV.A): `lo`, in
+     which every task runs with its LO budget, and `hi`, in which only the HI
+     tasks run, with their HI budgets. The actor types select the WCET keys of
+     each scenario (Nav_LO and Nav_HI, Stab_LO and Stab_HI); the times are in
+     WCETs.xml, not here. Fig. 1 of the paper: Avoid -> Nav, Nav -> Stab,
+     Nav -> Log, Stab -> Log, Avoid -> Log, Log -> Shar. The voters VotA (on
+     Avoid) and VotHI (on Stab) are the voters of the TMR pattern that the
+     design chooses for Avoid and Stab, so they are not actors here. The token
+     on Avoid -> Nav is the delayed communication into a voter (Sec. V.A).
+
+     A timing failure event may occur in any iteration of `lo` and recovery
+     may complete after any iteration of `hi`, so every scenario may follow
+     every other. -->
+<sdf3 type="fsmsadf" version="1.0">
+  <applicationGraph name="uav" type="fsmsadf">
+    <fsmsadf>
+      <scenariograph name="g_lo" type="uav">
+        <actor name="Avoid" type="Avoid">
+          <port name="to_nav" type="out" rate="1"/>
+          <port name="to_log" type="out" rate="1"/>
+        </actor>
+        <actor name="Nav" type="Nav_LO">
+          <port name="from_avoid" type="in" rate="1"/>
+          <port name="to_stab" type="out" rate="1"/>
+          <port name="to_log" type="out" rate="1"/>
+        </actor>
+        <actor name="Stab" type="Stab_LO">
+          <port name="from_nav" type="in" rate="1"/>
+          <port name="to_log" type="out" rate="1"/>
+        </actor>
+        <actor name="Log" type="Log">
+          <port name="from_nav" type="in" rate="1"/>
+          <port name="from_stab" type="in" rate="1"/>
+          <port name="from_avoid" type="in" rate="1"/>
+          <port name="to_shar" type="out" rate="1"/>
+        </actor>
+        <actor name="Shar" type="Shar">
+          <port name="from_log" type="in" rate="1"/>
+        </actor>
+        <channel name="avoid_nav" srcActor="Avoid" srcPort="to_nav" dstActor="Nav"
+                 dstPort="from_avoid" initialTokens="1" persistentTokenNames="avoid_nav"/>
+        <channel name="nav_stab" srcActor="Nav" srcPort="to_stab" dstActor="Stab"
+                 dstPort="from_nav"/>
+        <channel name="nav_log" srcActor="Nav" srcPort="to_log" dstActor="Log"
+                 dstPort="from_nav"/>
+        <channel name="stab_log" srcActor="Stab" srcPort="to_log" dstActor="Log"
+                 dstPort="from_stab"/>
+        <channel name="avoid_log" srcActor="Avoid" srcPort="to_log" dstActor="Log"
+                 dstPort="from_avoid"/>
+        <channel name="log_shar" srcActor="Log" srcPort="to_shar" dstActor="Shar"
+                 dstPort="from_log"/>
+      </scenariograph>
+      <scenariograph name="g_hi" type="uav">
+        <actor name="Nav" type="Nav_HI">
+          <port name="to_stab" type="out" rate="1"/>
+        </actor>
+        <actor name="Stab" type="Stab_HI">
+          <port name="from_nav" type="in" rate="1"/>
+        </actor>
+        <channel name="nav_stab" srcActor="Nav" srcPort="to_stab" dstActor="Stab"
+                 dstPort="from_nav"/>
+      </scenariograph>
+    </fsmsadf>
+    <fsmsadfProperties>
+      <scenarios>
+        <scenario name="lo" graph="g_lo"/>
+        <scenario name="hi" graph="g_hi"/>
+      </scenarios>
+    </fsmsadfProperties>
+    <fsm initialstate="lo">
+      <state name="lo" scenario="lo">
+        <transition destination="lo"/>
+        <transition destination="hi"/>
+      </state>
+      <state name="hi" scenario="hi">
+        <transition destination="lo"/>
+        <transition destination="hi"/>
+      </state>
+    </fsm>
+  </applicationGraph>
+</sdf3>

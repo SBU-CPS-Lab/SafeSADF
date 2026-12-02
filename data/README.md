@@ -5,7 +5,7 @@ Input files for tests and examples, in the formats described in
 
 ## Origin
 
-All files except `problems/`, `modes/`, `library/`, `risk/`, `patterns_modes.yaml` and this file are copies of the inputs of
+All files except `problems/`, `modes/`, `library/`, `risk/`, `case_study/`, `patterns_modes.yaml` and this file are copies of the inputs of
 [SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
 relative paths, with their comments unchanged. Two consequences:
 
@@ -43,6 +43,17 @@ parameters of the risk figure and a process safety time
 so in the file; the failure rates, coverage, common-cause factors, repair
 time and proof-test interval are values of the parameter columns of
 IEC 61508-6:2010, Tables B.10 to B.13, not data of real hardware.
+
+`modes/`, `library/` and `risk/` use SafeDSE's `cost_model.xml`, so that the
+costs of their designs are computed too.
+
+`case_study/` is SafeSADF's own: the UAV of Medina, Borde and Pautet (IEEE
+SIES 2016) as an application with two criticality scenarios and TMR
+patterns, plus its Video task as an application of its own. The graph, the
+execution times and the period come from the paper; the platform, the SILs,
+the loss reactions, the failure rates, the risk parameters and the process
+safety time are illustrative and say so. `case_study/README.md` gives every
+source and every deviation from the paper.
 
 The benchmark inputs in `rosvall/` and `apps/` (`c_rasta` and `d_jpegEnc1`) are
 derived from DeSyDe (Rosvall and Sander, ACM TODAES 2017); the license notice

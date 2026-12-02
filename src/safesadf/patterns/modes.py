@@ -28,7 +28,12 @@ repeats or moves to a unit's first scenario, a takeover lasts one iteration
 and the post-fault scenario is absorbing; ``unrestricted`` lets every health
 scenario follow every other, the case without a fault hypothesis. The machine
 is the synchronous product with each application's own state machine, which
-for an SDF application has one state.
+for an SDF application has one state. An application with scenarios of its
+own (docs/design.md#applications-with-scenarios) makes every health scenario
+a family of combined scenarios, one per state of the product, named
+``<health>__<application scenario>``; in each, the nodes of the application
+that fire are those of the health scenario within the graph of the
+application's scenario, with the WCET keys of that scenario.
 
 For the takeover latency (docs/design.md#takeover-latency) the composition
 also records, per unit, the applications whose output in the iteration in
@@ -47,6 +52,7 @@ from types import MappingProxyType
 from safesadf.design import DEFAULT_VARIANT, Design, DesignMismatch, PatternChoice, split_node
 from safesadf.model.catalogue import OFF, OWNER, LocalMode, PatternTemplate, Reaction
 from safesadf.model.errors import InputError
+from safesadf.model.fsmsadf_input import ScenarioApplication
 from safesadf.model.hsdf import HsdfGraph, unfold
 from safesadf.model.problem import Problem
 from safesadf.patterns.superpose import Superposition, superpose
@@ -96,6 +102,10 @@ class StateMachine:
         return tuple(self.transitions)
 
 
+SEPARATOR = "__"
+"""Joins the components of a product state. Fault-unit names exclude it and
+so do the scenario names of applications, so the names cannot collide."""
+
 ONE_STATE = StateMachine({"default": ("default",)}, "default")
 """The state machine of an SDF application: one scenario, repeating."""
 
@@ -109,7 +119,7 @@ def product(machines: Sequence[StateMachine]
     ``(s1, ..., sn)`` every machine moves: to ``(t1, ..., tn)`` for every
     combination of successors ``ti`` of ``si``. Only the states reachable
     from the initial states are kept. A state is named by its components
-    joined with ``_``, leaving out the machines with one state, so that the
+    joined with ``__``, leaving out the machines with one state, so that the
     product with one-state machines keeps the names of the others. Returns
     the product and the components of each of its states.
     """
@@ -118,7 +128,7 @@ def product(machines: Sequence[StateMachine]
     shown = [i for i, m in enumerate(machines) if len(m.transitions) > 1] or [0]
 
     def name(state: tuple[str, ...]) -> str:
-        return "_".join(state[i] for i in shown)
+        return SEPARATOR.join(state[i] for i in shown)
 
     start = tuple(m.initial for m in machines)
     parts: dict[str, tuple[str, ...]] = {name(start): start}
@@ -177,6 +187,11 @@ class HealthScenario:
     an application that has stopped is absent. ``lost`` (set on a unit's
     scenarios only) holds the running applications whose output in the
     iteration in which the unit fails is lost (docs/design.md#takeover-latency).
+
+    ``health`` is the health mode (``nominal``, ``takeover_<unit>``,
+    ``post_<unit>``), which is also the name unless an application has
+    scenarios of its own; ``app_scenarios`` maps each such application to its
+    scenario in this one.
     """
     name: str
     kind: str
@@ -184,11 +199,15 @@ class HealthScenario:
     firing: Mapping[str, str]
     modes: Mapping[str, str]
     lost: frozenset[str] = frozenset()
+    health: str = ""
+    app_scenarios: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "firing", MappingProxyType(dict(self.firing)))
         object.__setattr__(self, "modes", MappingProxyType(dict(self.modes)))
         object.__setattr__(self, "lost", frozenset(self.lost))
+        object.__setattr__(self, "health", self.health or self.name)
+        object.__setattr__(self, "app_scenarios", MappingProxyType(dict(self.app_scenarios)))
 
 
 @dataclass(frozen=True)
@@ -196,32 +215,48 @@ class HealthModel:
     """The health scenarios of a design and their state machine.
 
     ``graphs`` maps every application, in problem order, to the unfolded
-    graph of its chosen patterns (every role present); ``copies`` maps every
-    node of those graphs (``app.node``) to its firing copies (``app.copy``).
-    ``outputs`` maps every application to the nodes that produce its output:
-    per sink actor of the application graph, the node of its pattern's
-    ``output_from`` role (the actor itself without a pattern). ``roles`` maps
-    every node (``app.node``) to the actor, pattern and role it plays.
+    graph of its chosen patterns (every role present), or, for an application
+    with scenarios, to that graph per scenario; ``copies`` maps every node of
+    those graphs (``app.node``) to its firing copies (``app.copy``; for an
+    application with scenarios, those of every scenario, and per scenario in
+    ``scenario_copies``). ``outputs`` maps every application to the nodes that
+    produce its output: per sink actor of the application graph, the node of
+    its pattern's ``output_from`` role (the actor itself without a pattern);
+    for an application with scenarios, those of every scenario, and per
+    scenario in ``scenario_outputs``. ``roles`` maps every node (``app.node``)
+    to the actor, pattern and role it plays.
     """
     scenarios: tuple[HealthScenario, ...]
     machine: StateMachine
     units: tuple[FaultUnit, ...]
     hypothesis: str
-    graphs: Mapping[str, HsdfGraph]
+    graphs: Mapping[str, HsdfGraph | Mapping[str, HsdfGraph]]
     copies: Mapping[str, tuple[str, ...]]
     outputs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     roles: Mapping[str, NodeRole] = field(default_factory=dict)
+    scenario_copies: Mapping[str, Mapping[str, Mapping[str, tuple[str, ...]]]] = \
+        field(default_factory=dict)
+    scenario_outputs: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
     _by_name: Mapping[str, HealthScenario] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scenarios", tuple(self.scenarios))
         object.__setattr__(self, "units", tuple(self.units))
-        object.__setattr__(self, "graphs", MappingProxyType(dict(self.graphs)))
+        object.__setattr__(self, "graphs", MappingProxyType(
+            {a: g if isinstance(g, HsdfGraph) else MappingProxyType(dict(g))
+             for a, g in self.graphs.items()}))
         object.__setattr__(self, "copies", MappingProxyType(
             {n: tuple(c) for n, c in self.copies.items()}))
         object.__setattr__(self, "outputs", MappingProxyType(
             {a: tuple(n) for a, n in self.outputs.items()}))
         object.__setattr__(self, "roles", MappingProxyType(dict(self.roles)))
+        object.__setattr__(self, "scenario_copies", MappingProxyType(
+            {a: MappingProxyType({s: MappingProxyType({n: tuple(c) for n, c in m.items()})
+                                  for s, m in per.items()})
+             for a, per in self.scenario_copies.items()}))
+        object.__setattr__(self, "scenario_outputs", MappingProxyType(
+            {a: MappingProxyType({s: tuple(n) for s, n in per.items()})
+             for a, per in self.scenario_outputs.items()}))
         object.__setattr__(self, "_by_name",
                            MappingProxyType({s.name: s for s in self.scenarios}))
 
@@ -243,23 +278,63 @@ class HealthModel:
         except KeyError:
             raise KeyError(f"no health scenario {name!r}; have {list(self.names)}") from None
 
+    def node_copies(self, node: str, name: str) -> tuple[str, ...]:
+        """The firing copies of a node (``app.node``) in scenario ``name``."""
+        app = split_node(node)[0]
+        per = self.scenario_copies.get(app)
+        if per is None:
+            return self.copies[node]
+        return per[self.scenario(name).app_scenarios[app]].get(node, ())
+
     def firing_copies(self, name: str) -> dict[str, str]:
         """Every firing copy (``app.copy``) of scenario ``name`` with its WCET key."""
         sc = self.scenario(name)
-        return {c: key for node, key in sc.firing.items() for c in self.copies[node]}
+        return {c: key for node, key in sc.firing.items() for c in self.node_copies(node, name)}
+
+    def output_nodes(self, app: str, name: str) -> tuple[str, ...]:
+        """The output nodes of an application in scenario ``name``."""
+        per = self.scenario_outputs.get(app)
+        if per is None:
+            return self.outputs.get(app, ())
+        return per[self.scenario(name).app_scenarios[app]]
+
+    @property
+    def health_modes(self) -> tuple[str, ...]:
+        """The health modes (``nominal``, ``takeover_<u>``, ``post_<u>``) in
+        the order of the scenarios."""
+        return tuple(dict.fromkeys(s.health for s in self.scenarios))
+
+    def in_mode(self, health: str) -> tuple[HealthScenario, ...]:
+        """The scenarios of a health mode: one, or one per combination of the
+        scenarios of the applications that have their own."""
+        return tuple(s for s in self.scenarios if s.health == health)
+
+    def mode_firing(self, health: str, app: str) -> frozenset[str]:
+        """The nodes of an application that fire in some scenario of a health
+        mode."""
+        return frozenset(n for s in self.in_mode(health) for n in s.firing
+                         if split_node(n)[0] == app)
+
+    def service(self, health: str, app: str) -> str | None:
+        """The service of an application in a health mode; ``None`` when it
+        has stopped there or the mode does not exist."""
+        for s in self.in_mode(health):
+            return s.modes.get(app)
+        return None
 
 
 @dataclass(frozen=True)
 class _Actor:
-    """An actor with its pattern: ``nodes`` and ``keys`` give, per role, the
-    node of the superposed graph that plays it and its WCET key."""
+    """An actor with its pattern: ``nodes`` gives, per role, the node of the
+    superposed graph that plays it; ``keys`` gives, per scenario of the
+    application whose graph holds the actor (``None`` for an SDF
+    application), the WCET key of every role."""
     app: str
     name: str
     pattern: PatternTemplate | None
     variant: str
-    owner_key: str
     nodes: Mapping[str, str]
-    keys: Mapping[str, str]
+    keys: Mapping[str | None, Mapping[str, str]]
 
     @property
     def qualified(self) -> str:
@@ -289,20 +364,28 @@ class _Actor:
         the reaction has no takeover iteration, the output role survives, and
         every role that fires after the loss already fired in the nominal mode
         with the same execution time, so the iteration of the fault has
-        computed what the post-fault mode computes."""
+        computed what the post-fault mode computes. With scenarios of the
+        application, this must hold in each of them."""
         if reaction.transition is not None or self.output_role in lost:
             return False
-        after = self.firing(reaction.post).items()
-        return set(after) <= set(self.firing(self.nominal()).items())
+        return all(set(self.firing(reaction.post, s).items())
+                   <= set(self.firing(self.nominal(), s).items()) for s in self.keys)
 
-    def firing(self, mode: LocalMode) -> dict[str, str]:
-        """The nodes that fire in ``mode`` and their WCET keys."""
+    def firing(self, mode: LocalMode, scenario: str | None = None) -> dict[str, str]:
+        """The nodes that fire in ``mode`` and their WCET keys, in a scenario
+        of the application (none when its graph lacks the actor)."""
+        keys = self.keys.get(scenario)
+        if keys is None:
+            return {}
         out: dict[str, str] = {}
         for role, node in self.nodes.items():
             state = mode.state(role)
             if state.fires:
-                out[f"{self.app}.{node}"] = state.wcet_key(self.owner_key) or self.keys[role]
+                out[f"{self.app}.{node}"] = state.wcet_key(keys[OWNER]) or keys[role]
         return out
+
+    def fires_somewhere(self, mode: LocalMode) -> bool:
+        return any(self.firing(mode, s) for s in self.keys)
 
 
 @dataclass(frozen=True)
@@ -317,6 +400,20 @@ class _Reacting:
     keeps_output: bool = False
 
 
+@dataclass(frozen=True)
+class _Health:
+    """A health mode before the product with the applications' machines:
+    the local mode of every actor of a running application, the service of
+    every running application, and the applications that lose the output of
+    the iteration of the fault."""
+    name: str
+    kind: str
+    unit: str | None
+    local: Mapping[str, LocalMode]
+    modes: Mapping[str, str]
+    lost: frozenset[str] = frozenset()
+
+
 def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
             binding: Mapping[str, int], superposition: Superposition | None = None,
             hypothesis: str = SINGLE_FAULT) -> HealthModel:
@@ -325,64 +422,91 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
 
     ``patterns`` maps every actor (``app.actor``) to its pattern and variant;
     ``binding`` maps firing copies (``app.copy`` of the unfolded graph of the
-    chosen patterns) to core slots, and must hold every copy that fires in
-    some health scenario. The fault unit and the loss reactions come from the
-    problem's safety specification. Raises
-    :class:`~safesadf.design.DesignMismatch` when the choice or the binding
-    does not fit the problem.
+    chosen patterns, of any scenario of an application with scenarios) to
+    core slots, and must hold every copy that fires in some health scenario.
+    The fault unit and the loss reactions come from the problem's safety
+    specification. Raises :class:`~safesadf.design.DesignMismatch` when the
+    choice or the binding does not fit the problem.
     """
     if hypothesis not in HYPOTHESES:
         raise ValueError(f"hypothesis {hypothesis!r} is not one of {list(HYPOTHESES)}")
-    actors, graphs, copies = _resolve(problem, patterns, superposition)
-    known = {c for cs in copies.values() for c in cs}
+    r = _resolve(problem, patterns, superposition)
+    known = {c for cs in r.copies.values() for c in cs}
     extra = sorted(set(binding) - known)
     if extra:
         raise DesignMismatch(f"{extra} are bound but are not nodes of the graph of the chosen "
                              f"patterns")
-    units = fault_units(problem, binding, copies)
-    apps = list(graphs)
+    units = fault_units(problem, binding, r.copies)
+    apps = [a.name for a in problem.applications]
+    actors = r.actors
 
-    nominal: dict[str, str] = {}
-    for a in actors:
-        nominal.update(a.firing(a.nominal()))
-    scenarios = [HealthScenario(NOMINAL, NOMINAL, None, nominal, {app: NOMINAL for app in apps})]
+    healths = [_Health(NOMINAL, NOMINAL, None, {a.qualified: a.nominal() for a in actors},
+                       {app: NOMINAL for app in apps})]
     first: list[str] = []
     after: dict[str, str] = {}
     for u in units:
         found = _unit_scenarios(problem, actors, apps, u)
         if found:
-            scenarios.extend(found)
+            healths.extend(found)
             first.append(found[0].name)
             if len(found) == 2:
                 after[found[0].name] = found[1].name
 
-    names = [s.name for s in scenarios]
+    names = [h.name for h in healths]
     if hypothesis == SINGLE_FAULT:
         transitions = {NOMINAL: (NOMINAL, *first)}
-        for s in scenarios[1:]:
-            transitions[s.name] = (after.get(s.name, s.name),)
+        for h in healths[1:]:
+            transitions[h.name] = (after.get(h.name, h.name),)
     else:
-        transitions = {s: tuple(names) for s in names}
-    health = StateMachine(transitions, NOMINAL)
-    machine, parts = product([health, *(ONE_STATE for _ in problem.applications)])
-    if any(name != parts[name][0] for name in machine.states):
-        raise AssertionError("one-state application machines must keep the health names")
+        transitions = {h: tuple(names) for h in names}
+    health_machine = StateMachine(transitions, NOMINAL)
+    app_machines = [r.machines.get(app, ONE_STATE) for app in apps]
+    machine, parts = product([health_machine, *app_machines])
+
+    by_health = {h.name: (i, h) for i, h in enumerate(healths)}
+    scenario_index = {app: {sc: i for i, sc in enumerate(m.transitions)}
+                      for app, m in r.machines.items()}
+
+    def order(name: str) -> tuple:
+        h, *rest = parts[name]
+        return (by_health[h][0], *(scenario_index[app][x] for app, x in zip(apps, rest)
+                                   if app in scenario_index))
+
+    scenarios: list[HealthScenario] = []
+    for name in sorted(machine.states, key=order):
+        h_name, *rest = parts[name]
+        h = by_health[h_name][1]
+        chosen = {app: x for app, x in zip(apps, rest) if app in r.machines}
+        firing: dict[str, str] = {}
+        for a in actors:
+            if a.app in h.modes:
+                firing.update(a.firing(h.local[a.qualified], chosen.get(a.app)))
+        scenarios.append(HealthScenario(name, h.kind, h.unit, firing, h.modes, h.lost,
+                                        h.name, chosen))
 
     outputs: dict[str, list[str]] = {app: [] for app in apps}
+    scenario_outputs: dict[str, dict[str, list[str]]] = {app: {sc: [] for sc in m.transitions}
+                                                         for app, m in r.machines.items()}
     roles: dict[str, NodeRole] = {}
     for a in actors:
-        if a.name in problem.application(a.app).sinks:
-            outputs[a.app].append(f"{a.app}.{a.nodes[a.output_role]}")
+        node = f"{a.app}.{a.nodes[a.output_role]}"
+        for sc in a.keys:
+            if a.name in r.sinks[(a.app, sc)]:
+                if node not in outputs[a.app]:
+                    outputs[a.app].append(node)
+                if sc is not None:
+                    scenario_outputs[a.app][sc].append(node)
         pattern = NO_PATTERN if a.pattern is None else a.pattern.id
-        for role, node in a.nodes.items():
-            roles[f"{a.app}.{node}"] = NodeRole(a.qualified, pattern, role)
-    model = HealthModel(tuple(s for s in scenarios if s.name in machine.transitions), machine,
-                        units, hypothesis, graphs, copies,
-                        {app: tuple(nodes) for app, nodes in outputs.items()}, roles)
-    for s in model.scenarios:
-        missing = sorted(c for c in model.firing_copies(s.name) if c not in binding)
+        for role, n in a.nodes.items():
+            roles[f"{a.app}.{n}"] = NodeRole(a.qualified, pattern, role)
+    model = HealthModel(tuple(scenarios), machine, units, hypothesis, r.graphs, r.copies,
+                        {app: tuple(nodes) for app, nodes in outputs.items()}, roles,
+                        r.scenario_copies, scenario_outputs)
+    for sc in model.scenarios:
+        missing = sorted(c for c in model.firing_copies(sc.name) if c not in binding)
         if missing:
-            raise DesignMismatch(f"{missing} fire in health scenario {s.name!r} but are not bound")
+            raise DesignMismatch(f"{missing} fire in health scenario {sc.name!r} but are not "
+                                 f"bound")
     return model
 
 
@@ -494,12 +618,23 @@ def fault_units(problem: Problem, binding: Mapping[str, int],
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+@dataclass
+class _Resolved:
+    """The actors with their patterns, the unfolded graphs (per scenario for
+    an application with scenarios), the firing copies of every node (of every
+    scenario, and per scenario), the sinks of every graph and the state
+    machines of the applications with scenarios."""
+    actors: list[_Actor]
+    graphs: dict[str, HsdfGraph | dict[str, HsdfGraph]]
+    copies: dict[str, tuple[str, ...]]
+    scenario_copies: dict[str, dict[str, dict[str, tuple[str, ...]]]]
+    sinks: dict[tuple[str, str | None], tuple[str, ...]]
+    machines: dict[str, StateMachine]
+
+
 def _resolve(problem: Problem, patterns: Mapping[str, PatternChoice],
-             superposition: Superposition | None
-             ) -> tuple[list[_Actor], dict[str, HsdfGraph], dict[str, tuple[str, ...]]]:
-    """The actors with their patterns, the unfolded graph of every
-    application and the firing copies of every node."""
-    choice: dict[str, dict[str, str]] = {g.name: {} for g in problem.applications}
+             superposition: Superposition | None) -> _Resolved:
+    choice: dict[str, dict[str, str]] = {a.name: {} for a in problem.applications}
     variants: dict[str, str] = {}
     for qualified, pc in patterns.items():
         app, actor = split_node(qualified)
@@ -516,55 +651,80 @@ def _resolve(problem: Problem, patterns: Mapping[str, PatternChoice],
     sup = None
     if problem.catalogue is not None:
         sup = superposition if superposition is not None else superpose(problem)
-    actors: list[_Actor] = []
-    graphs: dict[str, HsdfGraph] = {}
-    copies: dict[str, tuple[str, ...]] = {}
-    for g in problem.applications:
-        if sup is None:
-            if any(p != NO_PATTERN for p in choice[g.name].values()):
-                raise DesignMismatch(f"application {g.name!r}: the problem has no pattern "
-                                     f"catalogue, so every actor takes pattern {NO_PATTERN!r}")
-            active, app_sup = g, None
-        else:
-            app_sup = sup.application(g.name)
-            try:
-                active = app_sup.active_graph(choice[g.name])
-            except ValueError as e:
-                raise DesignMismatch(str(e)) from None
-        h = unfold(active)
-        graphs[g.name] = h
-        found: dict[str, list[str]] = {}
-        for n in h.nodes:
-            found.setdefault(f"{g.name}.{n.parent}", []).append(f"{g.name}.{n.name}")
-        copies.update({n: tuple(cs) for n, cs in found.items()})
-
-        for a in g.actors:
-            qualified = f"{g.name}.{a.name}"
-            variant = variants[qualified]
-            owner_key = problem.wcet_key(g.name, a.name)
-            nodes = {OWNER: a.name}
-            keys = {OWNER: owner_key}
-            template = None
-            if sup is not None and app_sup is not None:
-                template = sup.catalogue.pattern(choice[g.name][a.name])
+    r = _Resolved([], {}, {}, {}, {}, {})
+    for application in problem.applications:
+        app = application.name
+        with_scenarios = isinstance(application, ScenarioApplication)
+        if with_scenarios:
+            r.machines[app] = StateMachine(application.successors, application.initial)
+            r.graphs[app] = {}
+            r.scenario_copies[app] = {}
+        keys: dict[str, dict[str | None, dict[str, str]]] = {}
+        nodes: dict[str, dict[str, str]] = {}
+        templates: dict[str, PatternTemplate | None] = {}
+        for scenario, g in problem.graphs(app):
+            local_choice = {a.name: choice[app][a.name] for a in g.actors}
+            if sup is None:
+                if any(p != NO_PATTERN for p in local_choice.values()):
+                    raise DesignMismatch(f"application {app!r}: the problem has no pattern "
+                                         f"catalogue, so every actor takes pattern "
+                                         f"{NO_PATTERN!r}")
+                active, app_sup = g, None
+            else:
+                app_sup = sup.scenario(app, scenario)
                 try:
-                    template.variant(variant)
-                except KeyError as e:
-                    raise DesignMismatch(f"{qualified}: {e.args[0]}") from None
-                for c in template.components:
-                    nodes[c.role] = app_sup.node_of(a.name, template.id, c.role)
-                    keys[c.role] = c.wcet_key(owner_key)
-            elif variant != DEFAULT_VARIANT:
-                raise DesignMismatch(f"{qualified}: variant {variant!r}; without a pattern "
-                                     f"catalogue the only variant is {DEFAULT_VARIANT!r}")
-            actors.append(_Actor(g.name, a.name, template, variant, owner_key, nodes, keys))
-    return actors, graphs, copies
+                    active = app_sup.active_graph(local_choice)
+                except ValueError as e:
+                    raise DesignMismatch(str(e)) from None
+            h = unfold(active)
+            found: dict[str, list[str]] = {}
+            for n in h.nodes:
+                found.setdefault(f"{app}.{n.parent}", []).append(f"{app}.{n.name}")
+            if with_scenarios:
+                r.graphs[app][scenario] = h                    # type: ignore[index]
+                r.scenario_copies[app][scenario] = {n: tuple(cs) for n, cs in found.items()}
+            else:
+                r.graphs[app] = h
+            for n, cs in found.items():
+                merged = list(r.copies.get(n, ()))
+                merged.extend(c for c in cs if c not in merged)
+                r.copies[n] = tuple(merged)
+            r.sinks[(app, scenario)] = g.sinks
+
+            for a in g.actors:
+                qualified = f"{app}.{a.name}"
+                variant = variants[qualified]
+                owner_key = problem.wcet_key(app, a.name, scenario)
+                role_nodes = {OWNER: a.name}
+                role_keys = {OWNER: owner_key}
+                template = None
+                if sup is not None and app_sup is not None:
+                    template = sup.catalogue.pattern(choice[app][a.name])
+                    try:
+                        template.variant(variant)
+                    except KeyError as e:
+                        raise DesignMismatch(f"{qualified}: {e.args[0]}") from None
+                    for c in template.components:
+                        role_nodes[c.role] = app_sup.node_of(a.name, template.id, c.role)
+                        role_keys[c.role] = c.wcet_key(owner_key)
+                elif variant != DEFAULT_VARIANT:
+                    raise DesignMismatch(f"{qualified}: variant {variant!r}; without a pattern "
+                                         f"catalogue the only variant is {DEFAULT_VARIANT!r}")
+                if nodes.setdefault(a.name, role_nodes) != role_nodes:
+                    raise AssertionError(f"{qualified}: the nodes of its roles differ between "
+                                         f"scenarios")
+                templates[a.name] = template
+                keys.setdefault(a.name, {})[scenario] = role_keys
+        for a in application.actors:
+            r.actors.append(_Actor(app, a.name, templates[a.name], variants[f"{app}.{a.name}"],
+                                   nodes[a.name], keys[a.name]))
+    return r
 
 
 def _unit_scenarios(problem: Problem, actors: Sequence[_Actor], apps: Sequence[str],
-                    unit: FaultUnit) -> list[HealthScenario]:
-    """The takeover scenario (if any) and the post-fault scenario of a unit;
-    none when the loss stops every application."""
+                    unit: FaultUnit) -> list[_Health]:
+    """The takeover mode (if any) and the post-fault mode of a unit; none
+    when the loss stops every application."""
     reacting: dict[str, _Reacting] = {}
     affected: set[str] = set()
     stopped: set[str] = set()
@@ -587,21 +747,20 @@ def _unit_scenarios(problem: Problem, actors: Sequence[_Actor], apps: Sequence[s
     # every affected actor of it keeps its output (a drop never does).
     lost_output = {split_node(q)[0] for q, r in reacting.items() if not r.keeps_output}
 
-    def scenario(name: str, kind: str, phase: str) -> HealthScenario:
-        firing: dict[str, str] = {}
+    def mode(name: str, kind: str, phase: str) -> _Health:
+        local: dict[str, LocalMode] = {}
         modes: dict[str, str] = {}
         for app in apps:
             if app in stopped:
                 continue
             mine = [a for a in actors if a.app == app]
-            fires: dict[str, str] = {}
+            here: dict[str, LocalMode] = {}
             for a in mine:
                 r = reacting.get(a.qualified)
-                mode = a.nominal() if r is None else getattr(r, phase)
-                fires.update(a.firing(mode))
-            if not fires:                                   # every node dropped
-                continue
-            firing.update(fires)
+                here[a.qualified] = a.nominal() if r is None else getattr(r, phase)
+            if not any(a.fires_somewhere(here[a.qualified]) for a in mine):
+                continue                                    # every node dropped
+            local.update(here)
             mine_r = [reacting[a.qualified] for a in mine if a.qualified in reacting]
             if app not in affected:
                 modes[app] = NOMINAL
@@ -609,13 +768,12 @@ def _unit_scenarios(problem: Problem, actors: Sequence[_Actor], apps: Sequence[s
                 modes[app] = TAKEOVER
             else:
                 modes[app] = max((r.outcome for r in mine_r), key=SERVICES.index)
-        return HealthScenario(name, kind, unit.name, firing, modes,
-                              lost_output & set(modes))
+        return _Health(name, kind, unit.name, local, modes, frozenset(lost_output & set(modes)))
 
-    post = scenario(f"post_{unit.name}", POST, "post")
+    post = mode(f"post_{unit.name}", POST, "post")
     if not post.modes:
         return []
     running = set(post.modes)
     if any(r.has_transition for q, r in reacting.items() if split_node(q)[0] in running):
-        return [scenario(f"takeover_{unit.name}", TAKEOVER, "takeover"), post]
+        return [mode(f"takeover_{unit.name}", TAKEOVER, "takeover"), post]
     return [post]

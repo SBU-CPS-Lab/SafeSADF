@@ -1,4 +1,4 @@
-"""The independent checker of static designs.
+"""The independent checker of designs, static and with health scenarios.
 
 :class:`Checker` re-validates a design from three sources only: the problem
 file and the files it names, the design file, and optionally the evaluation
@@ -27,6 +27,25 @@ Record kinds, in the order they are made:
                 the bounds, the claimed period
 ``load_bound``  per group: the period is at least the busiest core's load
 ``cost``        the cost terms; the claim is right
+
+A problem whose catalogue has templates with modes, or with an application
+that has scenarios of its own, is *modal*: its designs have health scenarios,
+which the checker composes itself (:mod:`.modes`,
+docs/design.md#independent-checker). Their records differ:
+
+``design``       as above, with any number of scenarios
+``pattern``      the variant is one of the template's
+``scenarios``    the design names exactly the composed scenarios; every node
+                 keeps its slot in all of them
+``activation``, ``order``, ``wcet``  per scenario
+``placement``, ``sil``, ``isolation``, ``memory``, ``cost``  over every node
+                 bound in some scenario
+``period``       per group: the exact guaranteed period over every scenario
+                 sequence; the claim is right
+``mode_period``  per group and health mode: the exact period, the bound of the
+                 service of each application, the claim
+``latency``      per application and fault unit: the exact takeover latency,
+                 the process safety time, the claim
 """
 from __future__ import annotations
 
@@ -41,6 +60,7 @@ from types import MappingProxyType
 from . import maxplus
 from .files import COST_TERMS, DesignFile, EvaluationFile, FileFormatError, read_design, \
     read_evaluation
+from . import modes as composition
 from .inputs import CheckInputError, Problem, read_problem
 from .structure import NO_PATTERN, Active, Edge, Firing, Patterns, StructureError, \
     relation_holds, repetition
@@ -51,6 +71,11 @@ DEFAULT_VARIANT = "default"
 PERIOD_REL_TOL = Fraction(1, 100_000)
 """Relative tolerance between a claimed period and the exact one: SDF3
 prints six significant digits (docs/design.md#analysis-kernel)."""
+LATENCY_REL_TOL = 2 * PERIOD_REL_TOL
+"""Relative tolerance between a claimed takeover latency and the exact one:
+the tool measures the latency against a reference period raised by the back
+end's tolerance, so the figure carries that error once more
+(docs/design.md#takeover-latency)."""
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -96,6 +121,11 @@ class Report:
         if "period" in figures:
             figures["period"] = {a: {"exact": str(p), "value": float(p)}
                                  for a, p in figures["period"].items()}
+        for key in ("mode_periods", "latency"):
+            if key in figures:
+                figures[key] = {a: {k: {"exact": str(v), "value": float(v)}
+                                    for k, v in per.items()}
+                                for a, per in figures[key].items()}
         return {"format": LOG_FORMAT, "version": LOG_VERSION, "ok": self.ok,
                 "inputs": dict(self.inputs), "failed": len(self.failed()),
                 "figures": figures, "checks": [r.to_dict() for r in self.records]}
@@ -118,8 +148,10 @@ class Checker:
         self.problem = read_problem(problem)
         try:
             for app in self.problem.apps:
-                repetition([a.name for a in app.actors],
-                           [Edge(c.src, c.dst, c.prod, c.cons, c.tokens) for c in app.channels])
+                for _, g in app.graphs:
+                    repetition([a.name for a in g.actors],
+                               [Edge(c.src, c.dst, c.prod, c.cons, c.tokens)
+                                for c in g.channels])
             self.patterns = Patterns(self.problem)
         except StructureError as e:
             raise CheckInputError(self.path, str(e)) from None
@@ -182,6 +214,8 @@ class _Run:
             return self._done()
         self.add("input", True, "design", "the design file was read")
         ev = self._evaluation()
+        if p.modal:
+            return self._modal(d, ev)
 
         scenario = self._design(d)
         choice = self._patterns(d)
@@ -232,12 +266,12 @@ class _Run:
         return ev
 
     # ---- structure -------------------------------------------------------
-    def _design(self, d: DesignFile) -> str | None:
+    def _design(self, d: DesignFile, modal: bool = False) -> str | None:
         bad: list[str] = []
         apps = {a.name for a in self.p.apps}
         if d.problem is not None and d.problem != self.p.name:
             bad.append(f"it was made for problem {d.problem!r}, not {self.p.name!r}")
-        if len(d.scenarios) != 1:
+        if not modal and len(d.scenarios) != 1:
             bad.append(f"it has health scenarios {sorted(d.scenarios)}; only static designs "
                        f"(one health scenario) are checked")
         used: set[int] = set()
@@ -266,13 +300,15 @@ class _Run:
             bad.append(f"cores lists slots {unused}, which no scenario uses")
         self.add("design", not bad, "design",
                  "; ".join(bad) if bad else
-                 f"static design with health scenario {next(iter(d.scenarios))!r} on "
-                 f"{len(d.cores)} cores", violations=bad)
+                 (f"design with {len(d.scenarios)} health scenarios on {len(d.cores)} cores"
+                  if modal else
+                  f"static design with health scenario {next(iter(d.scenarios))!r} on "
+                  f"{len(d.cores)} cores"), violations=bad)
         if bad:
             self.failed.add("design")
         return next(iter(d.scenarios)) if len(d.scenarios) == 1 else None
 
-    def _patterns(self, d: DesignFile) -> dict[str, dict[str, str]] | None:
+    def _patterns(self, d: DesignFile, modal: bool = False) -> dict[str, dict[str, str]] | None:
         p = self.p
         choice: dict[str, dict[str, str]] = {a.name: {} for a in p.apps}
         complete = True
@@ -300,7 +336,11 @@ class _Run:
                     complete = False
                 else:
                     choice[app.name][actor.name] = pid
-                if variant != DEFAULT_VARIANT:
+                if modal and p.catalogue is not None and not bad:
+                    if variant not in p.pattern(pid).variants:
+                        bad.append(f"pattern {pid!r} has no variant {variant!r}; it has "
+                                   f"{sorted(p.pattern(pid).variants)}")
+                elif variant != DEFAULT_VARIANT:
                     bad.append(f"variant {variant!r}; static patterns have only "
                                f"{DEFAULT_VARIANT!r}")
                 pat = p.pattern(pid) if p.catalogue is not None and not bad else None
@@ -544,8 +584,10 @@ class _Run:
             return
         slots = self.p.platform.slots
         figures = []
+        state_of = getattr(self, "state_of", {})
         for s in sorted(d.cores):
-            used = sum(f.node.state for n, (_, f) in nodes.items() if binding.get(n) == s)
+            used = sum(state_of.get(n, f.node.state) for n, (_, f) in nodes.items()
+                       if binding.get(n) == s)
             cap = slots[s].core.mem
             bad = []
             if used > cap:
@@ -673,6 +715,7 @@ class _Run:
         mult = p.costs.profiles[profile]
         slots = p.platform.slots
         used = sorted(d.cores)
+        base_of = getattr(self, "base_of", {})
         hardware = (sum(p.platform.cards[c] for c in {slots[s].card for s in used})
                     + sum(slots[s].core.modes[d.cores[s].mode] for s in used))
         dev = promo = 0
@@ -680,7 +723,7 @@ class _Run:
             cc = d.cores[binding[n]]
             need = self._required(app, f)
             sil = need if cc.partitioned else cc.sil
-            base = p.costs.base(f.node.cost_type)
+            base = base_of.get(n, p.costs.base(f.node.cost_type))
             dev += base * mult[sil]
             promo += base * (mult[sil] - mult[need])
         terms = {"hardware": hardware, "development": dev // 100,
@@ -692,7 +735,9 @@ class _Run:
         terms["total"] = (terms["hardware"] + terms["development"] + terms["partitioning"]
                           + terms["patterns"])
         bad = []
-        if ev is not None:
+        if ev is not None and ev.costs is None:
+            bad = ["the evaluation reports no costs"]
+        elif ev is not None:
             bad = [f"{k}: reported {ev.costs[k]}, recomputed {terms[k]}"
                    for k in COST_TERMS if ev.costs[k] != terms[k]]
         self.add("cost", not bad, "design",
@@ -701,5 +746,323 @@ class _Run:
                  + ", ".join(f"{k} {terms[k]}" for k in COST_TERMS)
                  + (", as reported" if ev is not None else ""),
                  computed=True, profile=profile, **terms,
-                 **({"claimed": dict(ev.costs)} if ev is not None else {}))
+                 **({"claimed": dict(ev.costs) if ev.costs is not None else None}
+                    if ev is not None else {}))
         self.figures["costs"] = terms
+
+    # ---- designs with health scenarios -----------------------------------
+    def _modal(self, d: DesignFile, ev: EvaluationFile | None) -> Report:
+        p = self.p
+        self._design(d, modal=True)
+        picks = self._patterns(d, modal=True)
+        self._cores(d)
+        orders = {name: {slot: order for slot, order in entries}
+                  for name, entries in d.scenarios.items()}
+        binding: dict[str, int] = {}
+        moved: list[str] = []
+        for name in sorted(orders):
+            for slot, order in orders[name].items():
+                for n in order:
+                    if binding.setdefault(n, slot) != slot:
+                        moved.append(f"{n} is bound to slot {binding[n]} and, in {name!r}, to "
+                                     f"slot {slot}")
+        comp = None
+        if picks is not None and "pattern" not in self.failed:
+            choice = {app: {actor: (pid, d.patterns[f"{app}.{actor}"][1])
+                            for actor, pid in per.items()} for app, per in picks.items()}
+            try:
+                comp = composition.compose(p, self.pats, choice, binding)
+            except composition.CompositionError as e:
+                self.add("scenarios", False, "design", f"cannot be composed: {e}")
+        if comp is None:
+            if picks is None or "pattern" in self.failed:
+                self.add("scenarios", False, "design",
+                         "not composed: some actor has no valid pattern choice", computed=False)
+            self.failed.update({"scenarios", "activation", "order"})
+            for kind in ("memory", "period", "cost"):
+                self.not_computed(kind, ("scenarios",))
+            return self._done()
+
+        want, have = list(comp.scenarios), set(d.scenarios)
+        bad = list(moved)
+        missing = [s for s in want if s not in have]
+        if missing:
+            bad.append(f"the composition has scenarios {missing} that the design lacks")
+        extra = sorted(have - set(want))
+        if extra:
+            bad.append(f"the design has scenarios {extra} that the composition lacks")
+        self.add("scenarios", not bad, "design",
+                 "; ".join(bad) if bad else
+                 f"the design names the {len(want)} composed scenarios over "
+                 f"{len(comp.units)} fault units ({p.safety.fault_unit}), and every node keeps "
+                 f"its slot", composed=want, units=sorted(comp.units))
+        if bad:
+            self.failed.add("scenarios")
+
+        # nodes that fire in some scenario, with their firing in some graph
+        nodes: dict[str, tuple[str, Firing]] = {}
+        self.state_of, self.base_of = {}, {}
+        for (app, _), act in comp.actives.items():
+            for f in act.firings.values():
+                n = f"{app}.{f.name}"
+                if not any(n in sc.firing for sc in comp.scenarios.values()):
+                    continue
+                nodes.setdefault(n, (app, f))
+                self.state_of[n] = max(self.state_of.get(n, 0), f.node.state)
+                if p.costs is not None:
+                    self.base_of[n] = max(self.base_of.get(n, 0), p.costs.base(f.node.cost_type))
+
+        times: dict[str, dict[str, int]] = {}
+        for name, sc in comp.scenarios.items():
+            if name not in orders:
+                continue
+            here = {n: s for s, order in orders[name].items() for n in order}
+            self._mode_activation(name, sc, here)
+            self._mode_order(name, comp, sc, here, orders[name])
+            times[name] = self._mode_wcet(d, name, sc, here, ev)
+        if ev is not None:
+            wrong = sorted(set(ev.exec_time) - set(comp.scenarios))
+            if wrong:
+                self.add("wcet", False, "evaluation",
+                         f"the evaluation reports times for scenarios {wrong} that the "
+                         f"composition does not have", scenarios=wrong)
+        self._mode_placement(comp, binding)
+        self._sil(d, nodes, binding)
+        self._isolation(d, nodes, binding)
+        self._memory(d, nodes, binding, ev)
+        self._mode_timing(comp, orders, times, ev)
+        self._cost(d, nodes, binding, ev)
+        return self._done()
+
+    def _mode_activation(self, name: str, sc: composition.Combined, here: dict[str, int]) -> None:
+        extra = sorted(n for n in here if n not in sc.firing)
+        self.add("activation", not extra, f"scenario {name}",
+                 f"{extra} are bound but do not fire in this scenario" if extra else
+                 f"all {len(here)} bound nodes fire in this scenario", inactive=extra)
+        if extra:
+            self.failed.add("activation")
+
+    def _mode_order(self, name: str, comp: composition.Composition, sc: composition.Combined,
+                    here: dict[str, int], orders: dict[int, tuple[str, ...]]) -> None:
+        missing = sorted(n for n in sc.firing if n not in here)
+        succ: dict[str, list[str]] = {n: [] for n in sc.firing if n in here}
+        for app in sc.services:
+            for e in comp.actives[(app, sc.app_scenarios.get(app))].edges:
+                u, v = f"{app}.{e.src}", f"{app}.{e.dst}"
+                if e.tokens == 0 and u in succ and v in succ:
+                    succ[u].append(v)
+        for order in orders.values():
+            live = [n for n in order if n in succ]
+            for u, v in zip(live, live[1:]):
+                succ[u].append(v)
+        indegree = dict.fromkeys(succ, 0)
+        for vs in succ.values():
+            for v in vs:
+                indegree[v] += 1
+        ready = [n for n, k in indegree.items() if k == 0]
+        while ready:
+            u = ready.pop()
+            for v in succ[u]:
+                indegree[v] -= 1
+                if indegree[v] == 0:
+                    ready.append(v)
+        stuck = sorted(n for n, k in indegree.items() if k > 0)
+        bad = []
+        if missing:
+            bad.append(f"{missing} fire but are in no static order")
+        if stuck:
+            bad.append(f"the static orders and the data dependencies form a cycle without "
+                       f"tokens through {stuck}: the design deadlocks")
+        self.add("order", not bad, f"scenario {name}",
+                 "; ".join(bad) if bad else
+                 f"every one of the {len(sc.firing)} firing nodes is in exactly one static "
+                 f"order, and the orders cannot deadlock", missing=missing, deadlocked=stuck)
+        if bad:
+            self.failed.add("order")
+
+    def _mode_wcet(self, d: DesignFile, name: str, sc: composition.Combined,
+                   here: dict[str, int], ev: EvaluationFile | None) -> dict[str, int]:
+        slots = self.p.platform.slots
+        claimed = ev.exec_time.get(name, {}) if ev is not None else {}
+        times: dict[str, int] = {}
+        for n, key in sc.firing.items():
+            if n not in here or not self._valid(d, here[n]):
+                continue
+            s = here[n]
+            ct, mode = slots[s].core, d.cores[s].mode
+            t = self.p.wcet.time(key, ct.model, mode)
+            bad = []
+            if t is None:
+                bad.append(f"the WCET table has no entry for {key!r} on {ct.model!r} in mode "
+                           f"{mode!r}: the binding is forbidden")
+                self.failed.add("wcet")
+            else:
+                times[n] = t
+            if ev is not None and claimed.get(n) != t:
+                bad.append(f"the evaluation reports execution time {claimed.get(n)}, the table "
+                           f"gives {t}")
+            self.add("wcet", not bad, f"{n} in {name}",
+                     "; ".join(bad) if bad else f"{t} for {key!r} on slot {s} ({ct.model}, {mode})",
+                     scenario=name, key=key, slot=s, core_type=ct.model, mode=mode, time=t,
+                     **({"claimed": claimed.get(n)} if ev is not None else {}))
+        if ev is not None:
+            extra = sorted(set(claimed) - set(sc.firing))
+            if extra:
+                self.add("wcet", False, f"evaluation of {name}",
+                         f"the evaluation reports times for nodes {extra} that do not fire",
+                         nodes=extra)
+        return times
+
+    def _mode_placement(self, comp: composition.Composition, binding: dict[str, int]) -> None:
+        slots = self.p.platform.slots
+        done: set[tuple[str, str, str]] = set()
+        for (app, _), act in comp.actives.items():
+            for pair in act.pairs:
+                for k in range(act.repetition[pair.owner]):
+                    u = f"{app}.{act.copy_name(pair.u, k)}"
+                    v = f"{app}.{act.copy_name(pair.v, k)}"
+                    if (u, v, pair.relation) in done:
+                        continue
+                    done.add((u, v, pair.relation))
+                    free = [x for x in (u, v) if x not in binding]
+                    if free:
+                        self.add("placement", True, f"{u}/{v}",
+                                 f"{pair.relation} between {u} and {v}: {free} not bound in any "
+                                 f"scenario", relation=pair.relation, nodes=[u, v])
+                        continue
+                    if not all(binding[x] < len(slots) for x in (u, v)):
+                        continue
+                    a, b = slots[binding[u]], slots[binding[v]]
+                    ok = relation_holds(pair.relation, a, b)
+                    self.add("placement", ok, f"{u}/{v}",
+                             f"{pair.relation} between {u} and {v} ({pair.pattern!r} of "
+                             f"{app}.{pair.owner}): slots {a.index}/{b.index}, cards "
+                             f"{a.card}/{b.card}, core types {a.core.model}/{b.core.model}"
+                             + ("" if ok else ": violated"),
+                             relation=pair.relation, nodes=[u, v], owner=f"{app}.{pair.owner}",
+                             pattern=pair.pattern, slots=[a.index, b.index],
+                             cards=[a.card, b.card], core_types=[a.core.model, b.core.model])
+                    if not ok:
+                        self.failed.add("placement")
+
+    def _mode_timing(self, comp: composition.Composition,
+                     orders: dict[str, dict[int, tuple[str, ...]]],
+                     times: dict[str, dict[str, int]], ev: EvaluationFile | None) -> None:
+        needs = ("design", "pattern choice", "core", "scenarios", "activation", "order", "wcet")
+        if self.not_computed("period", needs):
+            for kind in ("mode_period", "latency"):
+                self.not_computed(kind, needs)
+            return
+        p = self.p
+        try:
+            groups = composition.groups(p, comp, orders, times)
+        except (composition.CompositionError, maxplus.InvalidModel) as e:
+            self.add("period", False, "design", f"the models cannot be built: {e}",
+                     computed=False)
+            return
+        period_of: dict[str, Fraction] = {}
+        modes_of: dict[str, dict[str, Fraction]] = {}
+        latency_of: dict[str, dict[str, Fraction]] = {}
+        for g in groups:
+            subject = "+".join(g.apps)
+            try:
+                period = maxplus.guaranteed_period(g.model)
+            except maxplus.Deadlock as e:
+                self.add("period", False, subject, f"the exact analysis finds a deadlock: {e}",
+                         computed=False, applications=g.apps)
+                continue
+            claimed = {a: ev.period.get(a) for a in g.apps} if ev is not None else {}
+            bad = [f"the evaluation reports period {c} for {a}, the exact period is {period} "
+                   f"({float(period):.6g})" for a, c in claimed.items()
+                   if c is None or abs(Fraction(c) - period) > PERIOD_REL_TOL * period]
+            self.add("period", not bad, subject,
+                     "; ".join(bad) if bad else
+                     f"exact guaranteed period {period} ({float(period):.6g}) of {g.apps} over "
+                     f"every scenario sequence" + (", as reported" if ev is not None else ""),
+                     computed=True, applications=g.apps, exact=str(period), value=float(period),
+                     **({"claimed": claimed} if ev is not None else {}))
+            for a in g.apps:
+                period_of[a] = period
+
+            present = set(g.model["scenarios"])
+            for h in comp.health_modes:
+                names = [c.name for c in comp.in_mode(h) if c.name in present]
+                if not names:
+                    continue
+                value = composition.mode_period(g.model, names)
+                kind = comp.in_mode(h)[0].kind
+                bad, bounds = [], {}
+                for a in g.apps:
+                    service = comp.service(h, a)
+                    if service is None:
+                        continue
+                    modes_of.setdefault(a, {})[h] = value
+                    bound = None if kind == composition.TAKEOVER else \
+                        p.mode_bounds.get(a, {}).get(service)
+                    bounds[a] = {"service": service, "bound": bound}
+                    if bound is not None and value > bound:
+                        bad.append(f"the period {value} of {a} in {h} (service {service}) "
+                                   f"exceeds its bound {bound}")
+                    if ev is not None:
+                        c = (ev.mode_periods or {}).get(a, {}).get(h)
+                        if c is None or abs(Fraction(c) - value) > PERIOD_REL_TOL * value:
+                            bad.append(f"the evaluation reports period {c} for {a} in {h}, "
+                                       f"the exact period is {value} ({float(value):.6g})")
+                self.add("mode_period", not bad, f"{subject} in {h}",
+                         "; ".join(bad) if bad else
+                         f"exact period {value} ({float(value):.6g}) over scenarios {names}"
+                         + (", within the bounds" if any(b["bound"] for b in bounds.values())
+                            else "") + (", as reported" if ev is not None else ""),
+                         computed=True, mode=h, scenarios=names, exact=str(value),
+                         value=float(value), services=bounds)
+            for a in g.apps:
+                for u in comp.units:
+                    try:
+                        found = composition.latency(comp, g, a, u)
+                    except (maxplus.Undefined, maxplus.Deadlock, maxplus.InvalidModel) as e:
+                        self.add("latency", False, f"{a} on loss of {u}",
+                                 f"the exact latency is not defined: {e}", computed=False)
+                        continue
+                    if found is None:
+                        continue
+                    value, mu, at_nominal, at_fault, lost = found
+                    latency_of.setdefault(a, {})[u] = value
+                    pst = p.pst.get(a)
+                    bad = []
+                    if pst is not None and value > pst:
+                        bad.append(f"the takeover latency {value} exceeds the process safety "
+                                   f"time {pst}")
+                    if ev is not None:
+                        c = (ev.latency or {}).get(a, {}).get(u)
+                        if c is None or abs(Fraction(c) - value) > LATENCY_REL_TOL * max(value, mu):
+                            bad.append(f"the evaluation reports latency {c}, the exact one is "
+                                       f"{value} ({float(value):.6g})")
+                    self.add("latency", not bad, f"{a} on loss of {u}",
+                             "; ".join(bad) if bad else
+                             f"exact takeover latency {value} ({float(value):.6g}) = "
+                             f"{mu} + {at_fault} - {at_nominal}"
+                             + ("" if pst is None else f", within the PST {pst}")
+                             + (", as reported" if ev is not None else ""),
+                             computed=True, exact=str(value), value=float(value),
+                             reference=str(mu), output_lost=lost, pst=pst)
+        if ev is not None:
+            app_order = [a.name for a in p.apps]
+            if set(ev.period) != set(app_order):
+                self.add("period", False, "evaluation",
+                         f"the evaluation reports periods of {sorted(ev.period)}, the problem "
+                         f"has {app_order}", computed=True)
+            extra = sorted((a, h) for a, per in (ev.mode_periods or {}).items() for h in per
+                           if h not in modes_of.get(a, {}))
+            if extra:
+                self.add("mode_period", False, "evaluation",
+                         f"the evaluation reports mode periods {extra} that the checker does "
+                         f"not find", computed=True)
+            extra = sorted((a, u) for a, per in (ev.latency or {}).items() for u in per
+                           if u not in latency_of.get(a, {}))
+            if extra:
+                self.add("latency", False, "evaluation",
+                         f"the evaluation reports latencies {extra} that the checker does not "
+                         f"find", computed=True)
+        self.figures["period"] = period_of
+        self.figures["mode_periods"] = modes_of
+        self.figures["latency"] = latency_of

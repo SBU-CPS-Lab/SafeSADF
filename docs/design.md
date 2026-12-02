@@ -12,6 +12,7 @@ Contents
   - [Health scenarios and the fault hypothesis](#health-scenarios-and-the-fault-hypothesis)
   - [Fault units](#fault-units)
   - [Loss reactions](#loss-reactions)
+  - [Applications with scenarios](#applications-with-scenarios)
   - [Switching at iteration boundaries](#switching-at-iteration-boundaries)
   - [Bindings per scenario](#bindings-per-scenario)
   - [Hand-built examples](#hand-built-examples)
@@ -44,6 +45,7 @@ Contents
 - [Evaluation](#evaluation)
   - [Static evaluation](#static-evaluation)
   - [Per-mode timing](#per-mode-timing)
+  - [Analysis of a design](#analysis-of-a-design)
   - [Risk figure](#risk-figure)
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
@@ -149,10 +151,11 @@ The health machine is composed with each application's own state machine by
 a synchronous product (`product`). Every machine switches at the same
 iteration boundary ([below](#switching-at-iteration-boundaries)), and only
 the states reachable from the initial ones are kept. A product state is named
-by its components joined with `_`, leaving out machines with one state. An SDF
-application has a one-state machine, so the health scenarios keep their
-names. Applications with scenarios of their own need the FSM-SADF input
-format, which is not read yet.
+by its components joined with `__`, leaving out machines with one state. An
+SDF application has a one-state machine, so the health scenarios keep their
+names. Applications with scenarios of their own
+([below](#applications-with-scenarios)) make every health mode a family of
+combined scenarios such as `post_f1__hi`.
 
 **Validation.** The duplex and the doer/checker of
 `data/patterns_modes.yaml` give exactly the values of the hand-built examples
@@ -251,6 +254,68 @@ and keeps the order of the rest, so every cycle of the restricted graph has a
 cycle of the full graph with the same tokens and at least its weight.
 `tests/test_health_scenarios.py` checks this on random static designs of
 five SafeDSE problems.
+
+### Applications with scenarios
+
+*Implemented* (`model/fsmsadf_input.py`, `patterns/superpose.py`,
+`patterns/modes.py`, `evaluate/timing.py`;
+[inputs.md](inputs.md#applications-with-scenarios)). An application may
+have scenarios of its own, such as the criticality modes of a
+mixed-criticality application: an SDF3 file of `type="fsmsadf"` in the
+problem's `applications`. Health scenarios and application scenarios are
+then combined.
+
+- **Input.** Each FSM state executes one scenario and each scenario is
+  executed by one state, so that states can be named by their scenarios and
+  design keys stay readable. Each scenario graph is consistent and connected.
+  A channel in several graphs has the same initial tokens in each, and its
+  tokens persist across scenarios by the channel's name, as SDF3's persistent
+  token names do. Execution times come from the WCET table, not from the
+  file's `actorProperties`: the table is the only source of times, as for SDF
+  applications. An actor's key in a scenario is SafeDSE's rule applied to the
+  scenario's graph (its name if the table has it, else its type in that
+  graph), so a file gives an actor a type per scenario to give it times per
+  scenario (`Nav_LO`, `Nav_HI`). Scenario names exclude `__`, the separator of
+  combined names.
+- **Patterns.** An actor's admissible patterns are those admissible in every
+  graph that holds it, and every graph is superposed with that common set.
+  Node names are then the same in every scenario, so a node has one slot and
+  one gene: a pattern chosen for an actor protects it in every scenario.
+- **Composition.** The health logic is unchanged: lost roles, reactions, loss
+  reactions, services and fault units come from the binding over all
+  scenarios. The product of the health machine with every application
+  machine gives the combined scenarios. In each, an application's nodes that
+  fire are those of the health mode within the graph of its application
+  scenario, with that scenario's WCET keys. An output role keeps the output
+  of the iteration of the fault only if it does so in every application
+  scenario.
+- **Period of a mode.** A health mode now has several scenarios. Its period
+  is the guaranteed period of the group's model restricted to them, with the
+  application transitions among them: the worst rate that the application
+  sustains while the system stays in that mode. With one scenario per mode
+  (SDF applications) this is the period of that scenario, as before. A
+  takeover has no cycle within its mode; its period, which no bound applies
+  to, is the largest period of its scenarios.
+- **Latency.** Every step of the sequence of
+  [Takeover latency](#takeover-latency) becomes the alternation of the
+  combined scenarios of its health mode (SDF3's regular expression `(a+b)`;
+  `check/maxplus.latency` takes sets): `(N1+N2)*, (L1+L2), (T1+T2), (P1+P2),
+  end^ω`. The reference period `mu` is the guaranteed period of the nominal
+  scenarios when any may follow any, so that the latency of repeated nominal
+  iterations is defined for every sequence of the alternation. The figure is
+  exact when the application's state machine allows every scenario to follow
+  every other (the case study, SDF3's `mp3decoder`) and an upper bound
+  otherwise.
+
+Not taken: a scenario per pattern choice of each application scenario (a
+gene per actor and scenario). It would let a pattern protect an actor in one
+scenario only, but a protected function that loses its protection in some
+mode has no safety argument in that mode, and node names would differ
+between scenarios, which the fixed binding forbids.
+
+The decoder and the search refuse problems with such applications
+(`Problem.require_static`, an input error that names `safesadf analyse`):
+their genome has one block per scenario graph, which is the next step.
 
 ### Switching at iteration boundaries
 
@@ -422,6 +487,14 @@ immediately when a later scenario uses it again; the parking actor adds no
 time to any cycle. `FsmSadf` rejects a model that breaks the rule before it
 reaches the tool.
 
+SDF3's own files may also hold initial tokens without a name (`initialTokens`
+above the number of `persistentTokenNames`, as in its `mp3decoder`). SDF3
+leaves them out of a scenario's max-plus matrix, so they constrain no firing
+and are not carried over to the next scenario. `Channel.free` counts them, the
+writer gives them back to SDF3 in the same form, and the exact analysis
+treats them as SDF3 does, so that a file read and written back gives SDF3's
+own throughput.
+
 ### Analysis kernel
 
 SDF3 (Eindhoven University of Technology, GPL-3.0) computes the guaranteed
@@ -571,7 +644,9 @@ the PST for a correct output.
 
   `mu` is the nominal period of the application's group, raised by the back
   end's relative tolerance (SDF3 rejects a reference below the cycle time,
-  and its period carries six digits).
+  and its period carries six digits). With applications that have scenarios
+  of their own, each step is the alternation of the combined scenarios of
+  its health mode ([Applications with scenarios](#applications-with-scenarios)).
 - **Iteration of the fault.** The iteration in which the unit fails runs
   with nominal timing: a failed node is fail-silent, and the detector notices
   the missing result by timeout at its WCET. Its output is *kept* if the
@@ -1234,13 +1309,15 @@ scenarios is checked against its composition, and then analysed:
 - **Figures.** For each group: the guaranteed throughput over every sequence
   that its state machine allows, and the period of every scenario when it
   repeats on its own ([Period of a scenario](#period-of-a-scenario)). An
-  application's period in a mode is its group's period in that scenario.
+  application's period in a health mode is its group's period in that mode:
+  the period of the mode's scenario, or the guaranteed period of the region
+  of its scenarios ([Applications with scenarios](#applications-with-scenarios)).
 - **Bounds per mode.** Every scenario except the takeovers is compared with
   the bound of the service that the application delivers in it. `period`
   bounds the nominal and the operational service. `degraded_period` and
   `fail_safe_period` bound the other two, and without them `period` does.
-  A violation is `period` in the nominal scenario, as in the static case, and
-  `mode_period` with subject `<application> in <scenario>` in the others; the
+  A violation is `period` in the nominal mode, as in the static case, and
+  `mode_period` with subject `<application> in <mode>` in the others; the
   amount and the tolerance are those of the static evaluation. A takeover
   lasts one iteration: its effect is on latency, which is compared with the
   process safety time ([Takeover latency](#takeover-latency)), not on the
@@ -1259,8 +1336,31 @@ nominal bound when it states none.
 `ModeTiming.period(app)` is the group's guaranteed period. It includes
 scenarios of the group in which the application itself has stopped, so for an
 application that shares cores with others it can be pessimistic; the bounds
-are therefore checked per mode. The costs and the memory of a modal design are
-not evaluated yet; they come with the search over variants.
+are therefore checked per mode. The costs and the memory of a modal design come
+from [Analysis of a design](#analysis-of-a-design).
+
+### Analysis of a design
+
+*Implemented* (`evaluate/analysis.py`, `safesadf analyse`;
+[usage.md](usage.md#analysing-a-design)). `analyse(problem, design)` gives
+everything known about one design: the timing above, the takeover latency,
+the cost terms, the memory per slot and the risk figure. A design keeps
+every node on one slot in all its scenarios, so the costs and the memory
+are those of the nodes bound in some scenario, priced as in the static case:
+
+- A node's development cost takes the largest baseline over the graphs that
+  hold it, and a slot's memory the largest state size of each node, because
+  an actor of an application with scenarios may have a type and a state per
+  scenario, and the node has to be developed and stored for the most
+  demanding one.
+- Without a cost model the costs are not computed (`None`); timing and risk
+  are.
+
+The evaluation file of a modal design adds `mode_periods` (per application
+and health mode) and `latency` (per application and fault unit) to the
+static keys ([inputs.md](inputs.md#evaluation-file)); its `period` is the
+group's guaranteed period. The risk figure is in the report of `safesadf
+analyse` only: the checker does not recompute it yet.
 
 ### Risk figure
 
@@ -1839,7 +1939,8 @@ unoptimised.
 
 ## Independent checker
 
-*Implemented for static designs* (`check/`). Every reported design is
+*Implemented* (`check/`; designs with health scenarios: `check/modes.py`).
+Every reported design is
 re-validated by a checker that shares no code with the decoder and the
 evaluator. A failure of either then shows up as a disagreement instead of a
 plausible number. The checker reads three things only:
@@ -1898,6 +1999,45 @@ loads none.
   | `load_bound` | each group | the period is at least the busiest core's load |
   | `cost` | the design | the cost terms; equal to the reported ones |
 
+- **Designs with health scenarios.** A problem is *modal* when a catalogue
+  template states modes or an application has scenarios of its own. The
+  checker then composes the health scenarios itself, from the rules of
+  [Health scenarios](#health-scenarios-and-the-fault-hypothesis),
+  [Fault units](#fault-units), [Loss reactions](#loss-reactions) and
+  [Applications with scenarios](#applications-with-scenarios), under the
+  single-fault hypothesis, and computes every figure exactly. It reads the
+  template modes, fault units, loss reactions, per-mode bounds, process
+  safety times and FSM-SADF applications with its own readers. Its own
+  routes:
+  - the composition works on the firing copies of the checker's own
+    unfolding, per scenario graph, not on the nodes of a superposed graph;
+  - groups are the weakly connected components of the union of the
+    binding-aware graphs of every scenario;
+  - the period of a mode is the worst guaranteed period over every start
+    state of its region;
+  - tokens are named after their channel (application channels by name,
+    pattern edges by actor and roles), so they persist across application
+    scenarios as the documented rule says.
+
+  The records of a modal design differ from the static ones:
+
+  | Kind | Subject | What is checked |
+  |---|---|---|
+  | `design` | the design | as above, with any number of scenarios |
+  | `pattern` | each actor | as above; the variant is one of the template's |
+  | `scenarios` | the design | it names exactly the composed scenarios; every node keeps one slot in all of them |
+  | `activation`, `order` | each scenario | as above, per scenario |
+  | `wcet` | each node and scenario | with the key of the node's role state in that scenario |
+  | `placement`, `sil`, `isolation`, `memory`, `cost` | as above | over every node bound in some scenario; a placement member bound in no scenario is recorded as such |
+  | `period` | each group | the exact guaranteed period over every scenario sequence; the reported period agrees |
+  | `mode_period` | each group and health mode | the exact period; the bound of every application's service holds; the reported value agrees |
+  | `latency` | each application and fault unit | the exact takeover latency; the process safety time holds; the reported value agrees |
+
+  A reported latency must agree within twice the period's tolerance: the
+  tool measures it against a reference raised by the back end's tolerance,
+  so it carries that error once more. `load_bound` is not recorded for modal
+  designs, because a region of several scenarios has no single load.
+
 - **The log records what was checked, not what is true.** This follows
   SafeDSE's verifier. A figure whose prerequisites failed is not computed,
   and gets a failing record that says why (`computed: false`); it is not
@@ -1935,10 +2075,9 @@ loads none.
   self-loop leaving the owner. No graph in `data/` has a self-loop, so the
   two agree on every test. The deviation is open; a test states the
   checker's rule.
-- **Limits.** Designs with several health scenarios are rejected (record
-  `design`) until the checker composes pattern modes. Takeover latency and
-  the risk figure are not checked yet; the exact latency analysis it will
-  use exists (`check/maxplus.latency`).
+- **Limits.** The risk figure is not checked yet, and only the single-fault
+  hypothesis is composed. The order of node fault units is not compared, only
+  their names.
 
 `tests/test_check.py` covers the following:
 
@@ -1962,6 +2101,25 @@ loads none.
   equal the max-plus analysis of the evaluator's models. Its costs, memory
   and groups equal the evaluator's, and it fails exactly the constraints the
   evaluator reports as violated.
+
+`tests/test_check_modes.py` covers designs with health scenarios:
+
+- The duplex (hot, warm, cold), the doer/checker, every record of the
+  pattern library and the case study pass, with and without the evaluation
+  files of the exact analysis and of SDF3. The checker's figures are the
+  hand values of [Health scenarios](#health-scenarios-and-the-fault-hypothesis)
+  and [Takeover latency](#takeover-latency).
+- Each class of mutation fails its matching record: a missing scenario or a
+  node that changes slot (`scenarios`), a bound node that does not fire
+  (`activation`), a wrong execution time (`wcet`), a wrong mode period or a
+  broken degraded bound (`mode_period`), a wrong latency or a missed process
+  safety time (`latency`), an unknown variant (`pattern`). A missing
+  scenario, a wrong figure, a missed process safety time and a broken bound
+  fail no other record (figures that could not be computed aside).
+- On 30 random designs of two applications sharing cards, with random fault
+  units and loss reactions, the checker composes the same scenarios, its
+  exact guaranteed periods, mode periods and latencies equal the tool's, and
+  it fails the bounds of the modes that the tool reports as violated.
 
 ---
 
@@ -1990,16 +2148,19 @@ reason as above.
 - Scenario switches happen at iteration boundaries (delayed detection).
 - The detector and mode manager are trusted.
 - Health scenarios assume a single fault of one unit. A node keeps its core
-  slot in every health scenario (no recovery bindings yet), and applications
-  have no scenarios of their own (no FSM-SADF input yet)
-  ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)). Per-mode
-  timing gives periods, takeover latencies and their violations, not costs
-  or memory ([Per-mode timing](#per-mode-timing)).
+  slot in every health scenario (no recovery bindings yet)
+  ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)).
+- Applications with scenarios: the decoder and the search do not take them
+  yet. The takeover latency is an upper bound when an application's state
+  machine does not let every scenario follow every other. Tokens of a channel
+  that changes its rates between scenarios are carried over by name; a
+  multi-rate switch with tokens in transit is approximated
+  ([Applications with scenarios](#applications-with-scenarios)).
 - The risk figure has one coverage for every unit. It leaves out
   per-execution and systematic failures and the dormancy of cold spares. It
   counts a detected second failure as safe even where the reaction switches
   to a channel with a latent failure. It is not yet an objective of the
-  search, nor part of the evaluator or the checker
+  search, and the checker does not recompute it
   ([Risk figure](#risk-figure)).
 - The takeover latency assumes fail-silent failures detected by timeout at
   the WCET, and stops at the first post-fault iteration
@@ -2023,7 +2184,8 @@ reason as above.
   would change the economics when several cores are partitioned.
 - Applications that share a core have one common period
   ([Periods of several applications](#periods-of-several-applications)).
-- The checker handles static designs only. For a self-loop on an owner with
+- The checker composes health scenarios under the single-fault hypothesis
+  only, and does not check the risk figure. For a self-loop on an owner with
   an explicit voter, the superposition and the documented rule differ
   ([Independent checker](#independent-checker)).
 - The decoder offers interchangeable core slots separately, so equivalent

@@ -33,7 +33,7 @@ in which the group has nodes (docs/design.md#periods-of-several-applications).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from safesadf.model.hsdf import HsdfEdge, HsdfGraph, HsdfNode
@@ -180,7 +180,11 @@ def _hsdf_channels(hs: HsdfScenario) -> tuple[dict[str, int], list[Channel]]:
 
 
 def _scenario_graph(ms: MappedScenario | HsdfScenario) -> tuple[dict[str, int], list[Channel]]:
-    _check_user_name("scenario", ms.name)
+    # Scenario names live apart from actor and channel names; '__' joins the
+    # health mode and the application scenarios of a combined scenario.
+    check_name("scenario", ms.name)
+    if ms.name.startswith("_"):
+        raise ModelError(f"scenario name {ms.name!r}: names starting with '_' are reserved")
     if isinstance(ms, HsdfScenario):
         exec_time, channels = _hsdf_channels(ms)
     else:
@@ -269,15 +273,19 @@ class BoundScenario:
     """A scenario of a mapped design, with qualified node names
     (``<application>.<node>``): ``orders`` maps each core slot it uses to the
     static order of its nodes, ``exec_time`` each node that fires to its
-    execution time on its core."""
+    execution time on its core. ``graphs`` maps every application with
+    scenarios of its own to its scenario in this one, which selects its graph
+    (docs/design.md#applications-with-scenarios)."""
     name: str
     orders: Mapping[int, Sequence[str]]
     exec_time: Mapping[str, int]
+    graphs: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "orders", MappingProxyType(
             {s: tuple(o) for s, o in self.orders.items()}))
         object.__setattr__(self, "exec_time", MappingProxyType(dict(self.exec_time)))
+        object.__setattr__(self, "graphs", MappingProxyType(dict(self.graphs)))
 
 
 def _app(node: str) -> str:
@@ -288,13 +296,16 @@ def _local(node: str) -> str:
     return node.rpartition(".")[2]
 
 
-def group_models(graphs: Mapping[str, HsdfGraph], scenarios: Sequence[BoundScenario],
+def group_models(graphs: Mapping[str, HsdfGraph | Mapping[str, HsdfGraph]],
+                 scenarios: Sequence[BoundScenario],
                  transitions: Mapping[str, Sequence[str]], initial: str
                  ) -> tuple[GroupModel, ...]:
     """The binding-aware models of a mapped design, one per group.
 
     ``graphs`` maps every application, in problem order, to its unfolded
-    graph. Applications that share a core slot in any scenario form a group
+    graph, or, for an application with scenarios of its own, to the unfolded
+    graph of each of its scenarios; a bound scenario names the one it uses
+    (:attr:`BoundScenario.graphs`). Applications that share a core slot in any scenario form a group
     (transitively); each group is analysed as a model of its own, which is
     exact because the tokens of two groups never meet
     (docs/design.md#periods-of-several-applications).
@@ -321,16 +332,23 @@ def group_models(graphs: Mapping[str, HsdfGraph], scenarios: Sequence[BoundScena
     for app in graphs:                              # problem order
         members.setdefault(find(app), []).append(app)
 
+    def graph_of(app: str, sc: BoundScenario) -> HsdfGraph:
+        g = graphs[app]
+        if isinstance(g, HsdfGraph):
+            return g
+        if app not in sc.graphs:
+            raise ModelError(f"scenario {sc.name!r} names no scenario of application {app!r}, "
+                             f"which has scenarios of its own")
+        return g[sc.graphs[app]]
+
     out = []
     for i, apps in enumerate(members.values()):
         mine = set(apps)
+        merged: dict[tuple[int, ...], HsdfGraph] = {}
         if len(apps) == 1:
-            graph = graphs[apps[0]]
-
             def local(node: str) -> str:
                 return _local(node)
         else:
-            graph = merge(f"group{i}", [graphs[a] for a in apps])
             index = {a: k for k, a in enumerate(apps)}
 
             def local(node: str, index=index) -> str:
@@ -340,6 +358,14 @@ def group_models(graphs: Mapping[str, HsdfGraph], scenarios: Sequence[BoundScena
             exec_time = {local(n): t for n, t in sc.exec_time.items() if _app(n) in mine}
             if not exec_time:
                 continue
+            parts = [graph_of(a, sc) for a in apps]
+            if len(apps) == 1:
+                graph = parts[0]
+            else:
+                key = tuple(id(g) for g in parts)
+                if key not in merged:
+                    merged[key] = merge(f"group{i}", parts)
+                graph = merged[key]
             schedule = {core_name(slot): [local(n) for n in order]
                         for slot, order in sorted(sc.orders.items())
                         if _app(order[0]) in mine}
