@@ -5,7 +5,7 @@ Input files for tests and examples, in the formats described in
 
 ## Origin
 
-All files except `problems/` and this file are copies of the inputs of
+All files except `problems/`, `patterns_modes.yaml` and this file are copies of the inputs of
 [SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
 relative paths, with their comments unchanged. Two consequences:
 
@@ -17,6 +17,11 @@ relative paths, with their comments unchanged. Two consequences:
   `patterns_explicit_voter_demo.yaml` are copied unchanged. Their claims (SIL
   ranges, covered faults, costs) cite Koopman, Armoush and Preschern et al. in
   the records' `source` fields and comments, as in SafeDSE.
+
+`patterns_modes.yaml` is SafeSADF's own: two pattern templates with operating
+modes (docs/inputs.md#pattern-template-with-modes). The records name their
+sources; a value that no source gives is marked as an assumption or as
+illustrative.
 
 The benchmark inputs in `rosvall/` and `apps/` (`c_rasta` and `d_jpegEnc1`) are
 derived from DeSyDe (Rosvall and Sander, ACM TODAES 2017); the license notice

@@ -17,6 +17,11 @@ unchanged. Differences:
   disconnected), ``input_fanout`` names components only, and a record states
   at least one SIL and one fault class.
 
+A record may also state operating modes (``detector``, ``variants``,
+``reactions``): the roles of the pattern that fire in nominal operation, and
+what a single fault does to them (docs/design.md#pattern-templates-with-modes).
+A record without them is a static pattern, as in SafeDSE.
+
 A pattern applies to one actor, its *owner*. It adds *components* (roles such
 as a checker or a replica), *edges* between owner and components, copies of
 the owner's input channels to the roles in ``input_fanout``, and *placement
@@ -44,6 +49,10 @@ RELATIONS = ("SAME", "DIFFERENT", "DIFFERENT_FCR", "DIVERSE")
 FAILURE_MODES = ("none", "active", "silent", "operational", "masking")
 VOTERS = ("folded", "explicit")
 OWNER_PLACEHOLDER = "<owner>"
+OUTCOMES = ("operational", "degraded", "fail_safe")
+DEFAULT_VARIANT = "default"
+"""The variant of a record without modes; the name that a design gives it
+(``safesadf.design.DEFAULT_VARIANT``)."""
 
 # Pattern ids and roles become parts of generated node and channel names
 # (docs/design.md#names-of-pattern-components), so they are identifiers that
@@ -121,7 +130,88 @@ class GeneralScenario:
 
 
 @dataclass(frozen=True)
-class Pattern:
+class RoleState:
+    """What a role does in a mode (docs/inputs.md#role-states): ``on`` fires
+    with its own execution time, ``off`` does not fire, ``wcet`` fires with the
+    execution time of the WCET key ``wcet_type`` (``<owner>`` stands for the
+    owner's key)."""
+    kind: str
+    wcet_type: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("on", "off", "wcet"):
+            raise InputError(f"role state {self.kind!r} is not one of on, off, wcet")
+        if self.kind == "wcet":
+            if not isinstance(self.wcet_type, str) or not self.wcet_type.strip():
+                raise InputError("a role state with a WCET key needs a non-empty key")
+        elif self.wcet_type is not None:
+            raise InputError(f"role state {self.kind!r} takes no WCET key")
+
+    @property
+    def fires(self) -> bool:
+        return self.kind != "off"
+
+    def wcet_key(self, owner_key: str) -> str | None:
+        """The WCET key this state selects, with the owner's key filled in;
+        ``None`` for ``on`` and ``off``."""
+        if self.wcet_type is None:
+            return None
+        return self.wcet_type.replace(OWNER_PLACEHOLDER, owner_key)
+
+
+ON = RoleState("on")
+OFF = RoleState("off")
+
+
+@dataclass(frozen=True)
+class LocalMode:
+    """A mode of one pattern: the state of the roles it names. A role that it
+    does not name is ``on``."""
+    states: Mapping[str, RoleState] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "states", MappingProxyType(dict(self.states)))
+
+    def state(self, role: str) -> RoleState:
+        return self.states.get(role, ON)
+
+    def fires(self, role: str) -> bool:
+        return self.state(role).fires
+
+
+@dataclass(frozen=True)
+class Reaction:
+    """What a single fault does to the pattern (docs/inputs.md#pattern-template-with-modes).
+
+    ``when_lost`` are the roles on the failed fault unit. ``transition``, if
+    given, is the mode of the one iteration in which the pattern takes over;
+    without it the pattern goes to ``post`` at the next iteration boundary.
+    ``post`` is the absorbing mode that follows. ``outcome`` is the service
+    that remains."""
+    when_lost: tuple[str, ...]
+    post: LocalMode
+    outcome: str
+    transition: LocalMode | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "when_lost", tuple(self.when_lost))
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One allele of the pattern gene: the nominal mode of the pattern, and
+    the reactions that apply to it (``None``: those of the record)."""
+    id: str
+    nominal: LocalMode = field(default_factory=LocalMode)
+    reactions: tuple[Reaction, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.reactions is not None:
+            object.__setattr__(self, "reactions", tuple(self.reactions))
+
+
+@dataclass(frozen=True)
+class PatternTemplate:
     """A catalogue record. Construction runs :func:`check_pattern` and raises
     :class:`InputError` listing every violation."""
     id: str
@@ -142,10 +232,13 @@ class Pattern:
     sdf_compatible: bool = True
     source: tuple[str, ...] = ()
     description: str = ""
+    detector: str | None = None
+    variants: tuple[Variant, ...] = ()
+    reactions: tuple[Reaction, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("components", "edges", "input_fanout", "placement", "achieves_sil",
-                     "covers_faults", "scenarios", "tactics", "source"):
+                     "covers_faults", "scenarios", "tactics", "source", "variants", "reactions"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         for name in ("dev_cost_multiplier", "dev_cost_multiplier_diverse"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
@@ -164,6 +257,39 @@ class Pattern:
                 return c
         raise KeyError(f"pattern {self.id!r} has no component {role!r}")
 
+    @property
+    def has_modes(self) -> bool:
+        """Whether the record states modes; without them it is a static
+        pattern with one implicit variant."""
+        return bool(self.detector or self.variants or self.reactions)
+
+    @property
+    def all_variants(self) -> tuple[Variant, ...]:
+        """The declared variants, or the implicit one (named ``default``) in
+        which every role fires."""
+        return self.variants or (Variant(DEFAULT_VARIANT),)
+
+    def variant(self, variant_id: str) -> Variant:
+        for v in self.all_variants:
+            if v.id == variant_id:
+                return v
+        raise KeyError(f"pattern {self.id!r} has no variant {variant_id!r}; "
+                       f"have {[v.id for v in self.all_variants]}")
+
+    def reactions_of(self, variant_id: str) -> tuple[Reaction, ...]:
+        """The reactions that apply to a variant: its own, else the record's."""
+        v = self.variant(variant_id)
+        return self.reactions if v.reactions is None else v.reactions
+
+    def mode_wcet_keys(self, owner_key: str) -> frozenset[str]:
+        """The WCET keys that the modes of this record use, for an owner with
+        this key. The problem checks that its WCET table has each of them."""
+        keys: set[str] = set()
+        for mode in _all_modes(self):
+            keys.update(k for st in mode.states.values()
+                        if (k := st.wcet_key(owner_key)) is not None)
+        return frozenset(keys)
+
     def placements(self, faults: frozenset[str]) -> tuple[Placement, ...]:
         """The placement relations that apply under these fault classes."""
         return tuple(p for p in self.placement if p.applies(faults))
@@ -175,7 +301,12 @@ class Pattern:
         return sil in self.achieves_sil and faults <= set(self.covers_faults)
 
 
-def check_pattern(p: Pattern) -> list[str]:
+Pattern = PatternTemplate
+"""The record under its older name: static code and the catalogue files speak of
+patterns, the modes of a record make it a template."""
+
+
+def check_pattern(p: PatternTemplate) -> list[str]:
     """The violations of a record; empty when it is well formed.
 
     SafeDSE's checks (docs/design.md#pattern-catalogue): roles that edges,
@@ -316,6 +447,123 @@ def check_pattern(p: Pattern) -> list[str]:
     if not p.sdf_compatible:
         bad.append("marked sdf_compatible=false; a pattern whose run-time behaviour is "
                    "rate-inconsistent or data-dependent cannot be expressed in SDF")
+    bad.extend(check_modes(p))
+    return bad
+
+
+def _all_modes(p: PatternTemplate) -> list[LocalMode]:
+    """Every mode that a record states: nominal modes, transitions, post-fault
+    modes."""
+    modes = [v.nominal for v in p.all_variants]
+    for r in (*p.reactions, *(r for v in p.variants for r in v.reactions or ())):
+        modes.append(r.post)
+        if r.transition is not None:
+            modes.append(r.transition)
+    return modes
+
+
+def check_modes(p: PatternTemplate) -> list[str]:
+    """The violations of a record's modes (docs/design.md#pattern-templates-with-modes).
+
+    - roles: the detector, the roles of every mode and the roles in
+      ``when_lost`` are roles of the pattern;
+    - variants: identifiers, unique; a record with reactions names a detector;
+    - the nominal mode of a variant fires the owner and the detector (a
+      detector that never fires detects nothing);
+    - a reaction names a known outcome, is unique per set of lost roles, and a
+      lost role is off in its takeover mode and in its post-fault mode (a
+      failed role does not come back: the post-fault mode is absorbing);
+    - a role that fires has an input: a role turned off must not leave a
+      consumer without any (the owner and the roles in ``input_fanout`` keep
+      the application's inputs);
+    - the role that produces the pattern's output fires, unless the outcome is
+      ``fail_safe``, where the consumers run on the safe value;
+    - a WCET key of a role state is a non-empty string; that the WCET table has
+      it is checked against the problem.
+    """
+    bad: list[str] = []
+    roles = set(p.roles)
+    if p.detector is not None and p.detector not in roles:
+        bad.append(f"detector {p.detector!r} is not a role of the pattern {sorted(roles)}")
+    ids = [v.id for v in p.variants]
+    for v in p.variants:
+        if not _name_ok(v.id):
+            bad.append(f"variant id {v.id!r} must be an identifier that neither starts nor ends "
+                       f"with '_' and contains no '__'")
+    for i in sorted(set(ids)):
+        if ids.count(i) > 1:
+            bad.append(f"variant {i!r} is declared twice")
+    for v in p.all_variants:
+        bad.extend(_check_variant(p, v, roles))
+    return bad
+
+
+def _check_variant(p: PatternTemplate, v: Variant, roles: set[str]) -> list[str]:
+    bad: list[str] = []
+    where = f"variant {v.id!r}"
+    reactions = p.reactions if v.reactions is None else v.reactions
+    if reactions and p.detector is None:
+        bad.append(f"{where} has reactions but the record names no detector: the detector's "
+                   f"verdict selects the scenario that follows a fault")
+    bad.extend(_check_mode(p, v.nominal, f"{where}, nominal mode", roles, output_needed=True))
+    if v.nominal.states.get(OWNER, ON) == OFF:
+        bad.append(f"{where}: the owner is off in the nominal mode, so the protected function "
+                   f"never runs")
+    if p.detector in roles and not v.nominal.fires(p.detector):
+        bad.append(f"{where}: the detector {p.detector!r} is off in the nominal mode, so no "
+                   f"fault is ever detected")
+    seen: list[frozenset[str]] = []
+    for r in reactions:
+        label = f"{where}, reaction on loss of {list(r.when_lost)}"
+        lost = frozenset(r.when_lost)
+        if not r.when_lost:
+            bad.append(f"{where}: a reaction names no lost role")
+            continue
+        if len(lost) != len(r.when_lost):
+            bad.append(f"{label}: a role is named twice")
+        for role in sorted(lost - roles):
+            bad.append(f"{label}: when_lost names {role!r}, which is not a role of the pattern")
+        if lost in seen:
+            bad.append(f"{label}: a second reaction for the same lost roles")
+        seen.append(lost)
+        if r.outcome not in OUTCOMES:
+            bad.append(f"{label}: outcome {r.outcome!r} is not one of {list(OUTCOMES)}")
+        modes = [("post-fault mode", r.post)]
+        if r.transition is not None:
+            modes.insert(0, ("takeover mode", r.transition))
+        for name, mode in modes:
+            bad.extend(_check_mode(p, mode, f"{label}, {name}", roles,
+                                   output_needed=r.outcome != "fail_safe"))
+            for role in sorted(lost & roles):
+                if mode.fires(role):
+                    bad.append(f"{label}, {name}: the lost role {role!r} fires; a failed role "
+                               f"stays off (the post-fault mode is absorbing, the takeover lasts "
+                               f"one iteration)")
+    return bad
+
+
+def _check_mode(p: PatternTemplate, mode: LocalMode, where: str, roles: set[str],
+                output_needed: bool) -> list[str]:
+    bad: list[str] = []
+    for role, st in mode.states.items():
+        if role not in roles:
+            bad.append(f"{where}: names {role!r}, which is not a role of the pattern "
+                       f"{sorted(roles)}")
+        if not isinstance(st, RoleState):
+            bad.append(f"{where}: the state of {role!r} is not a role state")
+    if bad:
+        return bad
+    for c in p.components:
+        ins = [e for e in p.edges if e.dst == c.role]
+        if (mode.fires(c.role) and ins and c.role not in p.input_fanout
+                and not any(mode.fires(e.src) for e in ins)):
+            bad.append(f"{where}: {c.role!r} fires but every role that feeds it "
+                       f"({sorted({e.src for e in ins})}) is off, so it has no input; turn "
+                       f"{c.role!r} off too")
+    if output_needed and p.output_from in roles and not mode.fires(p.output_from):
+        bad.append(f"{where}: {p.output_from!r}, the role that produces the pattern's output, is "
+                   f"off, so the actors that consume it have no input; give the pattern an "
+                   f"explicit voter that produces the output, or use the outcome fail_safe")
     return bad
 
 
@@ -399,6 +647,8 @@ _COMPONENT_KEYS = frozenset(("role", "wcet_type", "sil_offset"))
 _EDGE_KEYS = frozenset(("from", "to", "tokens"))
 _PLACEMENT_KEYS = frozenset(("relation", "members", "for"))
 _SCENARIO_KEYS = frozenset(("id", "text", "covers", "tactics"))
+_VARIANT_KEYS = frozenset(("nominal", "reactions"))
+_REACTION_KEYS = frozenset(("when_lost", "transition", "post", "outcome"))
 
 
 class _Bad(Exception):
@@ -469,6 +719,10 @@ def _record(rec: object) -> Pattern:
     kw["scenarios"] = tuple(_scenario(s) for s in _list(rec, "scenarios"))
     kw["tactics"] = tuple(_str(t, "tactics") for t in _list(rec, "tactics"))
     kw["source"] = tuple(str(s) for s in _list(rec, "source"))
+    if "detector" in rec:
+        kw["detector"] = _str(rec["detector"], "detector")
+    kw["reactions"] = tuple(_reaction(r) for r in _list(rec, "reactions"))
+    kw["variants"] = _variants(rec.get("variants"))
     for key in ("output_from", "failure_mode", "voter", "description"):
         if key in rec:
             kw[key] = _str(rec[key], key)
@@ -548,6 +802,68 @@ def _scenario(s: object) -> GeneralScenario:
     return GeneralScenario(str(s["id"]), s.get("text", ""),
                            None if covers is None else _str(covers, "scenario covers"),
                            tuple(_str(t, "scenario tactic") for t in tactics))
+
+
+def _variants(v: object) -> tuple[Variant, ...]:
+    if v is None:
+        return ()
+    if not isinstance(v, dict):
+        raise _Bad("'variants' must be a mapping of variant id to its modes")
+    out: list[Variant] = []
+    for vid, body in v.items():
+        if not isinstance(vid, str):
+            raise _Bad(f"variant id {vid!r} must be a string")
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            raise _Bad(f"variant {vid!r} is a mapping with the keys {sorted(_VARIANT_KEYS)}")
+        _keys(body, _VARIANT_KEYS, f"variant {vid!r}")
+        reactions = body.get("reactions")
+        if reactions is not None and not isinstance(reactions, list):
+            raise _Bad(f"variant {vid!r}: 'reactions' must be a list")
+        out.append(Variant(vid, _mode(body.get("nominal"), f"variant {vid!r}, nominal"),
+                           None if reactions is None
+                           else tuple(_reaction(r) for r in reactions)))
+    return tuple(out)
+
+
+def _reaction(r: object) -> Reaction:
+    if not isinstance(r, dict):
+        raise _Bad("a reaction is a mapping")
+    _keys(r, _REACTION_KEYS, "reaction", required=("when_lost", "post", "outcome"))
+    lost = r["when_lost"]
+    if not isinstance(lost, list):
+        raise _Bad("reaction: 'when_lost' must be a list of roles")
+    label = f"reaction on loss of {lost}"
+    transition = r.get("transition")
+    if isinstance(transition, list):
+        raise _Bad(f"{label}: 'transition' is one mode, not a sequence: a takeover lasts one "
+                   f"iteration")
+    return Reaction(tuple(_str(x, "when_lost role") for x in lost),
+                    _mode(r["post"], f"{label}, post"), _str(r["outcome"], "outcome"),
+                    None if transition is None else _mode(transition, f"{label}, transition"))
+
+
+def _mode(m: object, where: str) -> LocalMode:
+    if m is None:
+        return LocalMode()
+    if not isinstance(m, dict):
+        raise _Bad(f"{where}: a mode is a mapping of role to state")
+    return LocalMode({_str(role, f"{where}: role"): _state(st, f"{where}: {role}")
+                      for role, st in m.items()})
+
+
+def _state(st: object, where: str) -> RoleState:
+    # YAML 1.1 reads an unquoted on and off as booleans
+    if st is True or st == "on":
+        return ON
+    if st is False or st == "off":
+        return OFF
+    if isinstance(st, dict):
+        if set(st) != {"wcet_type"} or not isinstance(st["wcet_type"], str):
+            raise _Bad(f"{where}: a state with an execution time is {{wcet_type: <key>}}")
+        return RoleState("wcet", st["wcet_type"])
+    raise _Bad(f"{where}: {st!r} is not a role state; use on, off or {{wcet_type: <key>}}")
 
 
 def _multipliers(v: object, key: str) -> dict[str, float]:

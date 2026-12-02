@@ -50,7 +50,7 @@ here but not written.
 | `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification, cost model, design constraints | done |
 | `model/problem.py` | `Problem` and `load_problem`: the problem file, and the checks across inputs | done |
 | `model/errors.py` | `InputError`: file, element and reason of a malformed input | done |
-| `model/catalogue.py` | pattern catalogue: SafeDSE's records, strict reading, well-formedness checks on construction | done (static part; modes planned) |
+| `model/catalogue.py` | pattern catalogue: SafeDSE's records, strict reading, well-formedness checks on construction; templates with modes (`detector`, `variants`, `reactions`; `RoleState`, `LocalMode`, `Reaction`, `Variant`, `PatternTemplate`) and their checks | done (composition into health scenarios planned) |
 | `model/` (FSM-SADF application input) | applications with scenarios of their own | planned |
 | `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy | done |
 | `patterns/modes.py` | composition of pattern modes into health scenarios and their state machine | planned |

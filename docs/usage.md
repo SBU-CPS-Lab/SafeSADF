@@ -51,6 +51,7 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_hsdf.py tests/test_oracle.py   # unfolding; exact analysis against SDF3
 .venv/bin/pytest tests/test_design.py tests/test_examples.py   # design file; two-core examples
 .venv/bin/pytest tests/test_catalogue.py tests/test_superpose.py   # pattern catalogue; superposition
+.venv/bin/pytest tests/test_modes_schema.py   # pattern templates with modes
 .venv/bin/pytest tests/test_static_optima.py tests/test_cost.py     # static evaluation; cost terms
 .venv/bin/pytest tests/test_check.py         # independent checker
 .venv/bin/pytest tests/test_decoder.py       # genome layout and decoder (about 2 minutes)

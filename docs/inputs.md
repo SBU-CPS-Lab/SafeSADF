@@ -266,6 +266,7 @@ which superposition lays out component slots. `load_catalogue(path)` reads it;
 | `scenarios` | general scenarios for a safety argument: `id`, `text`, `covers` (a fault class), `tactics` | none |
 | `tactics`, `source`, `description` | lists of names, and text | none |
 | `sdf_compatible` | must be `true` | `true` |
+| `detector`, `variants`, `reactions` | operating modes of the pattern ([below](#pattern-template-with-modes)) | none: a static pattern |
 
 Every other key is an error. The well-formedness checks are listed in
 [design.md](design.md#pattern-catalogue). A malformed catalogue raises
@@ -284,21 +285,24 @@ and will deadlock; add tokens to one of its edges`.
 | Design constraints | `period` per application | an optional period bound per kind of health mode |
 | Safety specification | `fault_model`, `cost_profile`, `allow_promotion`, required SIL per actor | per actor: the process safety time and the reaction to its loss (`fail_safe` or `drop`); the fault unit (FCR by default), coverage and common-cause factor |
 | Cost model | `cost_model.xml` with its sourced profiles | none |
-| Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` (below) |
+| Pattern catalogue | every field of a record; SafeDSE's three catalogue files load unchanged | `detector`, `variants`, `reactions` ([below](#pattern-template-with-modes)); two records with modes in `data/patterns_modes.yaml` |
 | Not reused | latency constraints, tactic table, MiniZinc instances, safety-argument generation | |
 
 ## Pattern template with modes
 
-A template is a SafeDSE pattern record plus three keys. Names and values in
-this example are illustrative.
+A template is a SafeDSE pattern record plus three keys. `load_catalogue` reads
+it, with the same strict keys as every record. The two records in
+`data/patterns_modes.yaml` are `duplex_standby` (hot, warm and cold standby)
+and `doer_checker_failsafe`; the example below shortens the first. Names and
+values in the example are illustrative.
 
 ```yaml
 - id: duplex_standby
   # ... SafeDSE fields: components, edges, input_fanout, output_from, placement,
   #     achieves_sil, covers_faults, failure_mode, costs, scenarios, tactics
-  detector: checker            # the role whose verdict selects the next scenario
+  detector: detector           # the role whose verdict selects the next scenario
   variants:                    # one allele of the pattern gene per variant
-    hot:  {nominal: {backup: on}}
+    hot:  {nominal: {backup: on}, reactions: [...]}   # reactions of its own, see below
     warm: {nominal: {backup: {wcet_type: "standby_<owner>"}}}
     cold: {nominal: {backup: off}}
   reactions:                   # single fault, keyed by the roles on the failed unit
@@ -311,12 +315,29 @@ this example are illustrative.
 The SafeDSE field `scenarios` keeps its meaning: the general scenarios of the
 pattern used in a safety argument. Pattern modes use the new keys.
 
+| Key | Content | Default |
+|---|---|---|
+| `detector` | a role of the pattern; its verdict selects the scenario that follows a fault. Required when a reaction exists | none |
+| `variants` | a mapping from variant id to `nominal` (a mode) and optionally `reactions` (a list that replaces the record's for this variant). The id is an identifier like a pattern id | one variant, `default`, in which every role fires |
+| `reactions` | a list of reactions, applying to the variants that have none of their own | none |
+
+A reaction has the keys `when_lost` (a non-empty list of roles, each at most
+once), `transition` (a mode, optional), `post` (a mode) and `outcome`
+(`operational`, `degraded` or `fail_safe`). `transition` is one mode: a
+takeover lasts one iteration, and a list of modes is rejected. Without
+`transition` the pattern goes to `post` at the next iteration boundary, as the
+doer/checker does in its fail-safe reaction and a hot standby in a switch. At
+most one reaction applies per set of lost roles and variant.
+
 ### Role states
+
+A mode is a mapping from a role to a state. YAML 1.1 reads an unquoted `on`
+and `off` as booleans; the reader accepts both spellings.
 
 | State | Meaning in a scenario graph |
 |---|---|
 | `on` | the role fires with its own execution time |
-| `{wcet_type: K}` | the role fires with the execution time of WCET key `K` |
+| `{wcet_type: K}` | the role fires with the execution time of WCET key `K`; `<owner>` in `K` stands for the owner's key |
 | `off` | the role does not fire; its channels are removed and their tokens parked |
 
 Roles not named in a mode are `on`.
@@ -325,13 +346,42 @@ Roles not named in a mode are `on`.
 
 | Type | Fields |
 |---|---|
-| `LocalMode` | role → state |
+| `RoleState` | `kind` (`on`, `off`, `wcet`), `wcet_type` |
+| `LocalMode` | role → `RoleState`; `state(role)`, `fires(role)` |
 | `Reaction` | `when_lost` (roles), `transition` (`LocalMode`, optional), `post` (`LocalMode`), `outcome` |
-| `Variant` | `id`, `nominal` (`LocalMode`), the reactions that apply |
-| `PatternTemplate` | the SafeDSE fields, `detector`, `variants` |
+| `Variant` | `id`, `nominal` (`LocalMode`), `reactions` (a tuple, or `None` for those of the record) |
+| `PatternTemplate` | the SafeDSE fields, `detector`, `variants`, `reactions`; `all_variants`, `reactions_of(variant)`, `mode_wcet_keys(owner_key)`. `Pattern` is the same class under its older name |
 
-A record without the new keys has one variant whose nominal mode fires every
-role, which is SafeDSE's semantics.
+A record without the new keys has one variant, `default`, whose nominal mode
+fires every role, which is SafeDSE's semantics; `has_modes` tells the two
+apart.
+
+### Checks on modes
+
+A record is checked when it is constructed, in memory as from a file; the
+reasons are in [design.md](design.md#pattern-templates-with-modes). An error
+names the pattern, the variant and the mode.
+
+| Rule | Rejected, for example |
+|---|---|
+| roles exist | a mode, `when_lost` or `detector` that names a role the pattern does not have |
+| a detector exists | reactions without `detector` |
+| the nominal mode runs | the owner or the detector `off` in a nominal mode |
+| lost roles stay off (absorbing post-fault mode; takeover lasts one iteration) | a lost role `on` in `transition` or `post`; a `transition` that is a list |
+| a role that fires has an input | a component that fires while every role that feeds it is `off` and it receives no input of the owner (`input_fanout`) |
+| the output has a producer | the role in `output_from` `off` in a nominal mode, or in a reaction whose outcome is not `fail_safe` |
+| well-formed reactions | an outcome that is not known, two reactions for the same lost roles, a role named twice, a role state that is not `on`, `off` or `{wcet_type: K}` |
+| WCET keys exist | a key that a mode selects for an actor without an entry in the WCET table |
+
+The last rule needs the table, so the problem checks it when it is built: for
+every actor that has WCET entries for all components of a template, each key
+the template's modes select must have an entry. A template whose components
+lack entries for an actor is not admissible for it and is not checked for it.
+
+Until the analysis of modes is implemented, the static pipeline (superposition,
+decoder, evaluator) treats every role of a template as firing and accepts
+only the variant `default`. A catalogue with modes belongs in its own file,
+as `data/patterns_modes.yaml`.
 
 ### Composition into health scenarios
 

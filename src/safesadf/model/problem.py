@@ -123,6 +123,32 @@ class Problem:
         for g in self.applications:
             for a in g.actors:
                 self._check_wcet(g, a)
+        self._check_mode_keys()
+
+    def _check_mode_keys(self) -> None:
+        """A mode that selects a WCET key needs an entry in the table. A
+        pattern whose components lack an entry for an owner is not admissible
+        for it and is dropped (docs/design.md#admissible-patterns); once its
+        components have entries, a missing mode key is a mistake."""
+        if self.catalogue is None:
+            return
+        have = self.wcet.task_types()
+        owners = sorted({self.wcet.key_for(a.name, a.type)
+                         for g in self.applications for a in g.actors})
+        for p in self.catalogue.patterns:
+            if not p.has_modes:
+                continue
+            for owner in owners:
+                if not all(c.wcet_key(owner) in have for c in p.components):
+                    continue
+                missing = sorted(k for k in p.mode_wcet_keys(owner) if k not in have)
+                if missing:
+                    raise InputError(
+                        f"{self._src('wcet')}: pattern {p.id!r} selects the WCET key "
+                        f"{missing[0]!r} in a mode when it protects an actor with the key "
+                        f"{owner!r}, but the table has no entry for it. "
+                        f'Add <mapping task_type="{missing[0]}"><wcet processor="..." '
+                        f'mode="..." wcet="..."/></mapping>')
 
     def _check_safety(self) -> None:
         actors = {a.name for g in self.applications for a in g.actors}

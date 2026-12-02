@@ -531,6 +531,109 @@ multipliers are not priced, as in SafeDSE
 ([Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)), so the
 question of how such a key applies does not arise yet.
 
+### Pattern templates with modes
+
+*Implemented* (`model/catalogue.py`: the schema and its checks; the
+composition into health scenarios is [planned](#health-scenarios-and-the-fault-hypothesis)).
+A record that states modes is a template: it keeps SafeDSE's fields and adds
+`detector`, `variants` and `reactions` ([inputs.md](inputs.md#pattern-template-with-modes)).
+The modes of [Pattern modes as scenarios](#pattern-modes-as-scenarios) are
+written as data, in the same file format as the static records, so that a
+claim about a pattern's behaviour after a fault can be argued and edited
+without touching code.
+
+- **One record type.** `PatternTemplate` is the catalogue record with three
+  more fields; `Pattern` stays as its name in the static code. A record
+  without modes has one variant, `default`, in which every role fires, which
+  is the static semantics: SafeDSE's three catalogue files load unchanged and
+  designs name the variant `default`. A variant is an allele of the pattern
+  gene, so the choice of hot, warm or cold standby is searched, not fixed by
+  the catalogue.
+- **A mode is a map from roles to states.** A role is `on`, `off` or fires with
+  the execution time of another WCET key. The last form carries what Armoush
+  describes in prose: a warm spare runs in an idle state, and the time to
+  replace the active channel depends on the fault detection and the
+  replacement. Execution times stay in the WCET table, where every other
+  time is (`standby_<owner>`, `takeover_<owner>`), so the template names no
+  number. A role that a mode does not name is `on`, so a mode lists only its
+  difference from full operation.
+- **Reactions are keyed by the lost roles.** A fault unit takes away the roles
+  placed on it. The reaction says what the pattern does then, and its
+  `when_lost` is matched against the roles on the failed unit
+  ([composition](inputs.md#composition-into-health-scenarios)). A variant may
+  carry reactions of its own, which replace the record's: a hot spare already
+  works and takes over at the next iteration boundary without a takeover
+  iteration, where a warm or cold spare needs one. One list for all variants
+  would price the hot spare like a cold one.
+- **Takeover and absorption.** A reaction has at most one `transition` mode,
+  which the state machine runs for one iteration (switching happens at
+  iteration boundaries, [above](#switching-at-iteration-boundaries)), and one
+  `post` mode, which it never leaves: the fault is permanent and a second
+  fault is outside the hypothesis. The schema enforces what this needs:
+  `transition` is one mode and not a sequence; the lost roles stay off in
+  both modes, because a mode that fires a failed role would revive it, and
+  then the post-fault mode would not be absorbing.
+- **A role that is off leaves no starving consumer.** An off role's channels
+  are removed, so a role whose every input comes from off roles would wait
+  for tokens that never come, and its analysis would report a deadlock for a
+  mistake in the record. The check is per role that fires: it needs one live
+  input, from a role that fires, or the application's own inputs (the owner,
+  and the roles in `input_fanout`, receive them). The same reasoning applies
+  to the actors outside the pattern: the role named in `output_from` must fire
+  in every mode, because the consumers of the pattern's output would starve.
+  The exception is the outcome `fail_safe`, where the consumers run on the
+  safe value that the checker holds (the doer/checker of
+  [Hand-built examples](#hand-built-examples)). A folded voter produces its
+  output at the owner, so a pattern whose owner can be lost and which keeps
+  operating needs an explicit voter that produces the output: this is why the
+  duplex has its detector produce the output, as in the hand-built example.
+- **The detector** is a role. It must fire in every nominal mode, because a
+  role that never fires detects nothing, and the owner must too, because the
+  pattern protects a function that runs. The loss of the detector's own unit
+  has no reaction in the records; it is covered by the loss reaction of the
+  safety specification, under the trusted mode manager of
+  [Health scenarios](#health-scenarios-and-the-fault-hypothesis).
+- **WCET keys of modes are checked against the table by the problem**, not by
+  the template, because only the problem has both. The check applies to an
+  actor only if the template's components have entries for it: a template
+  without them is dropped by admissibility
+  ([Admissible patterns](#admissible-patterns)), and reporting every actor
+  that a pattern cannot protect would hide the mistakes that matter. Once the
+  components have entries, a missing mode key is an error and not a
+  dropped pattern: the pattern would be admitted with a mode that has no time.
+  A key counts as present if the table has an entry for any core type; which
+  core types may run the role in that mode is a question for the decoder.
+- **YAML 1.1.** An unquoted `on` and `off` become booleans in PyYAML. The
+  reader accepts the booleans and the strings, so that a template can be
+  written as the research notation has it.
+
+The records of `data/patterns_modes.yaml`:
+
+| Record | Variants | Reactions | Source |
+|---|---|---|---|
+| `duplex_standby` | hot, warm, cold | loss of the owner: takeover (warm, cold) or direct switch (hot), then `backup` runs; outcome operational | Armoush, Sec. 7.3: structure and the three arrangements of the spare; Koopman |
+| `doer_checker_failsafe` | `default` | loss of the owner: absorbing fail-safe mode without the doer; outcome fail_safe | Koopman: Low SIL Doer/Checker Pair; the checker implements the failsafes |
+
+Two numbers in the records are assumptions and say so in the file: the SIL
+range 1 to 2 of the duplex (Armoush's entry states none), and the costs of the
+duplex's components. The structure of `doer_checker_failsafe` is that of
+`low_sil_doer_checker` in SafeDSE's catalogue, and so are its placement and
+claims. The loss of the standby channel has no reaction in the duplex: the
+actor then follows the loss reaction of the safety specification, which is
+pessimistic. A reaction for it is a modelling choice that Armoush's entry
+does not make.
+
+The records are in their own file, not in `data/patterns.yaml`. That file is
+SafeDSE's, unchanged, and the static tests take it as the reference: they pin
+its list of records and compare the superposed graphs with SafeDSE's
+instances. The static pipeline also ignores modes and treats every role of a
+record as always firing, so a template in that file would be offered to the
+search as a pattern whose standby always runs. SafeDSE keeps its explicit-voter
+catalogue apart for the same kind of reason
+([Pattern catalogue](#pattern-catalogue)). The WCET tables of SafeDSE's
+instances have no entries for the duplex's keys, so the duplex would be
+dropped by admissibility there; the file keeps that from depending on them.
+
 ### Guarded superposition
 
 *Implemented* (`patterns/superpose.py`). Topology is a parameter, selection is

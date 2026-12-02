@@ -1,0 +1,156 @@
+# Pattern templates with operating modes (docs/inputs.md#pattern-template-with-modes).
+#
+# A template is a SafeDSE-style record plus `detector`, `variants` and
+# `reactions`: which roles fire in nominal operation, and what a single fault
+# does to them. It is kept apart from data/patterns.yaml, which is SafeDSE's
+# catalogue unchanged and the reference of the static tests: analysis of the
+# modes is not yet part of the static pipeline, which treats every role of a
+# record as always firing (docs/design.md#pattern-templates-with-modes).
+#
+# Claims and costs. SIL ranges, covered fault classes and costs follow the
+# conventions of data/patterns.yaml. Where the cited source gives no figure the
+# value is an ASSUMPTION or illustrative, and the comment says so. No record
+# carries an execution time: the keys that the modes use (`detector_<owner>`,
+# `standby_<owner>`, `takeover_<owner>`) are entries of the WCET table.
+#
+# A role named in a mode that is not `on` is either `off` (does not fire) or
+# `{wcet_type: K}` (fires with the execution time of WCET key K; `<owner>`
+# stands for the owner's key). Unquoted `on` and `off` are read by YAML 1.1 as
+# booleans, and the reader accepts both spellings.
+
+patterns:
+
+  # -------------------------------------------------------------------------
+  - id: duplex_standby
+    source:
+      - "Armoush, Design Patterns for Safety-Critical Embedded Systems, PhD thesis, RWTH Aachen University, 2010: Homogeneous Duplex Pattern, Sec. 7.3 (structure; hot, warm and cold redundancy under 'Implementation')"
+      - "Koopman, Safety Architecture Patterns (tutorial slides), Carnegie Mellon University, 2021: standby redundancy for availability"
+    description: >
+      Two identical channels: the primary (the owner) and a standby spare, with
+      a fault detector that monitors the primary and switches to the spare when
+      the primary fails (Armoush, Sec. 7.3). The detector produces the pattern's
+      output, so the output survives the loss of the owner. Armoush
+      distinguishes three arrangements of the spare. Hot: both channels work
+      continuously in parallel; suited to strict time constraints. Warm: the
+      spare runs in an idle state and takes over the load when the primary
+      fails. Cold: the spare is normally off and is put into operation when a
+      fault is detected. Hot gives the highest safety level and cold the least
+      power consumption. Armoush notes that in the presence of a fault the
+      execution time depends on the speed of detection and on the time to
+      replace the active channel; the takeover mode carries that time. The two
+      channels are identical, so the pattern does not handle systematic faults.
+      The detector is a single point of failure that the placement keeps off
+      the owner's fault containment region; faults of the mode manager itself
+      are outside the fault hypothesis.
+    components:
+      - {role: backup,   sil_offset: 0, wcet_type: "<owner>"}
+      - {role: detector, sil_offset: 0, wcet_type: "detector_<owner>"}
+    edges:
+      # the detector receives the result of every channel that fires
+      - {from: owner,  to: detector, tokens: 0}
+      - {from: backup, to: detector, tokens: 0}
+    input_fanout: [backup]
+    output_from: detector
+    voter: explicit
+    placement:
+      - {relation: DIFFERENT_FCR, members: [owner, backup],    for: random_hw}
+      - {relation: DIFFERENT_FCR, members: [owner, detector],  for: random_hw}
+    # ASSUMPTION: Armoush's entry states no SIL range. [1, 2] puts it with the
+    # other records that detect a fault without a same-SIL cross-check;
+    # Koopman asks for same-SIL redundancy at SIL 3 and 4, which this
+    # pattern's detector does not provide.
+    achieves_sil: [1, 2]
+    covers_faults: [random_hw]       # Armoush, Sec. 7.3: random faults only
+    failure_mode: operational        # Armoush, Sec. 7.3: the system keeps operating
+    dev_cost_multiplier: {backup: 1.0, detector: 0.4}   # illustrative
+    recurring_cost_units: 3                              # illustrative
+    scenarios:
+      - id: SC1
+        text: >
+          After a random fault of the primary channel the detector switches to
+          the standby channel and the function continues.
+        covers: random_hw
+        tactics: [Replication Redundancy, Repair]
+      - id: SC2
+        text: >
+          A random hardware fault does not affect both channels, because they
+          lie in different fault containment regions.
+        covers: random_hw
+        tactics: [Replication Redundancy]
+    tactics: [Replication Redundancy, Repair]
+    sdf_compatible: true
+
+    detector: detector
+    variants:
+      hot:
+        nominal: {backup: on}
+        # both channels already work: the switch happens at the next iteration
+        # boundary and needs no takeover iteration
+        reactions:
+          - when_lost: [owner]
+            post: {owner: off, backup: on}
+            outcome: operational
+      warm:
+        nominal: {backup: {wcet_type: "standby_<owner>"}}   # idle state: reduced activity
+      cold:
+        nominal: {backup: off}
+    reactions:                        # warm and cold: one takeover iteration, then absorbing
+      - when_lost: [owner]
+        transition: {owner: off, backup: {wcet_type: "takeover_<owner>"}}
+        post: {owner: off, backup: on}
+        outcome: operational
+
+  # -------------------------------------------------------------------------
+  - id: doer_checker_failsafe
+    source:
+      - "Koopman, Safety Architecture Patterns (tutorial slides), Carnegie Mellon University, 2021: Low SIL Doer/Checker Pair"
+      - "Koopman, Safety Architectures (lecture slides), Carnegie Mellon University, 2021: the checker implements the failsafes"
+    description: >
+      The structure, placement and claims of low_sil_doer_checker in
+      data/patterns.yaml, with the reaction that Koopman gives the checker: it
+      is responsible for safety and implements the failsafes. When the checker
+      detects a fault of the doer, the pair goes to an absorbing fail-safe mode
+      in which the doer does not fire, the checker keeps the output in the safe
+      state, and the consumers of the doer run on the safe value. There is no
+      takeover iteration. The loss of the checker's own unit has no reaction
+      here: the actor then follows the loss reaction of the safety
+      specification.
+    components:
+      - {role: checker, sil_offset: 1, wcet_type: "checker_<owner>"}
+    edges:
+      # the doer's result goes to the checker
+      - {from: owner,   to: checker, tokens: 0}
+      # and the verdict returns; the initial token keeps the cycle live
+      - {from: checker, to: owner,   tokens: 1}
+    input_fanout: [checker]
+    output_from: owner
+    placement:
+      - {relation: DIFFERENT, members: [owner, checker], for: random_hw}
+    achieves_sil: [1, 2]             # as low_sil_doer_checker (Koopman: SIL 1 and 2)
+    covers_faults: [random_hw]
+    failure_mode: active             # Koopman: the pair fails active
+    dev_cost_multiplier: {checker: 1.0}
+    recurring_cost_units: 2          # as low_sil_doer_checker
+    scenarios:
+      - id: SC1
+        text: >
+          An implausible output of the doer is detected by the checker.
+        tactics: [Sanity Check]
+      - id: SC2
+        text: >
+          A random hardware fault in the doer's processor does not prevent
+          detection, because the checker runs on another processor; the pair
+          then goes to its fail-safe mode.
+        covers: random_hw
+        tactics: [Replication Redundancy, Sanity Check]
+    tactics: [Sanity Check, Replication Redundancy]
+    sdf_compatible: true
+
+    detector: checker
+    variants:
+      default:
+        nominal: {}                   # both roles fire
+    reactions:
+      - when_lost: [owner]
+        post: {owner: off}            # no takeover; the checker keeps the safe state
+        outcome: fail_safe
