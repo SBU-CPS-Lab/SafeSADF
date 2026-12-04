@@ -1358,9 +1358,10 @@ are those of the nodes bound in some scenario, priced as in the static case:
 
 The evaluation file of a modal design adds `mode_periods` (per application
 and health mode) and `latency` (per application and fault unit) to the
-static keys ([inputs.md](inputs.md#evaluation-file)); its `period` is the
-group's guaranteed period. The risk figure is in the report of `safesadf
-analyse` only: the checker does not recompute it yet.
+static keys, and `risk` when the risk figure was computed
+([inputs.md](inputs.md#evaluation-file)); its `period` is the group's
+guaranteed period. The checker recomputes all of them
+([Independent checker](#independent-checker)).
 
 ### Risk figure
 
@@ -1436,7 +1437,8 @@ dangerous failure.
   (IEC 61508-6, Annex D).
   - *Groups.* For every actor with at least two identical channels (the
     owner and the roles whose WCET key is `<owner>`), the units that hold
-    them form a group. Groups that share a unit are merged.
+    them form a group, if there are at least two such units. Groups that
+    share a unit are merged.
   - *Rates.* Every unit of a group keeps (1 − β)·(1 − c)·λ_u and
     (1 − β_D)·c·λ_u as its own rates. The group adds an event at
     β·(1 − c)·λ_max to `unsafe` and at β_D·c·λ_max to `safe`. λ_max is the
@@ -1464,7 +1466,9 @@ dangerous failure.
   p(0)·(e^{Q·T1}·L)^k·e^{Q·r}, with T = k·T1 + r, the generator Q and the
   linking matrix L, computed with `scipy.linalg.expm`. The chains are small,
   so one figure takes milliseconds: the 288 points of one architecture in
-  the test below take 0.2 s.
+  the test below take 0.2 s. The checker recomputes the figure by another
+  method, uniformisation in decimal arithmetic
+  ([Independent checker](#independent-checker)).
 - **Inputs.** The rates come from the platform: `failure_rate` per card
   template for `fcr` units, and per core type for `core` units and for the
   flat dialect. The parameters come from the `<risk>` element of the safety
@@ -1530,9 +1534,10 @@ dangerous failure.
 - *Separate chains.* The chains of the applications are separate. The loss
   of a unit that another application uses changes this application's chain
   only through the latency, not through its later states.
-- *Use.* The figure is not yet an objective of the search, nor part of the
-  evaluator or the checker. It is not compared with SIL bands. A spurious
-  stop (the cost of `safe`) has no figure.
+- *Use.* The figure is part of `safesadf analyse` and its evaluation file,
+  and the checker recomputes it. It is not yet an objective of the search,
+  and the static evaluator does not compute it. It is not compared with SIL
+  bands. A spurious stop (the cost of `safe`) has no figure.
 
 ### Cost terms and SIL provisioning
 
@@ -1939,8 +1944,8 @@ unoptimised.
 
 ## Independent checker
 
-*Implemented* (`check/`; designs with health scenarios: `check/modes.py`).
-Every reported design is
+*Implemented* (`check/`; designs with health scenarios: `check/modes.py`;
+the risk figure: `check/risk.py`). Every reported design is
 re-validated by a checker that shares no code with the decoder and the
 evaluator. A failure of either then shows up as a disagreement instead of a
 plausible number. The checker reads three things only:
@@ -2032,11 +2037,59 @@ loads none.
   | `period` | each group | the exact guaranteed period over every scenario sequence; the reported period agrees |
   | `mode_period` | each group and health mode | the exact period; the bound of every application's service holds; the reported value agrees |
   | `latency` | each application and fault unit | the exact takeover latency; the process safety time holds; the reported value agrees |
+  | `risk` | each application, and the design | the checker's own risk figure (PFH, probabilities of `unsafe` and `safe` at the mission time); the reported figure agrees |
 
   A reported latency must agree within twice the period's tolerance: the
   tool measures it against a reference raised by the back end's tolerance,
   so it carries that error once more. `load_bound` is not recorded for modal
   designs, because a region of several scenarios has no single load.
+
+- **The risk figure** (`check/risk.py`). When the problem states `<risk>`
+  and every fault unit of the design has a failure rate, the checker builds
+  the chain of every application itself, from the rules of
+  [Risk figure](#risk-figure). Its own routes:
+  - *Inputs.* The chain comes from the checker's composition, its own
+    readers (rates per card and core type, `<risk>`, `failure_mode` and the
+    WCET types of the records) and its own exact latencies. A detected loss
+    is unsafe when the exact latency exceeds the process safety time, with
+    no tolerance, as in the `latency` record. Rates and parameters are exact
+    fractions of their decimal text.
+  - *States.* They are found by a breadth-first search over the documented
+    events from `nominal`.
+  - *Solution.* The evaluator uses a matrix exponential in floating point;
+    the checker uses uniformisation. It solves e^{Qt} = Σ_k Poisson(k; Λt)·P^k,
+    with P = I + Q/Λ and Λ the largest exit rate, in 50-digit decimal
+    arithmetic. Every step has Λh ≤ 8, so the Poisson weights start at
+    e^{-8} or above and never underflow. Each series is cut where the
+    Poisson mass it leaves out, bounded by its tail, is below 1E-35 over
+    the whole solution.
+  - *Error bound.* Every term is non-negative, so nothing cancels. The
+    checker states an absolute bound on every probability: the mass left
+    out plus the rounding, below 1E-30 on every problem of the tests. A
+    chain of 3 to 10 states takes 1 to 20 ms.
+  - *Agreement.* On the problems of the tests, the evaluator's figures agree
+    with the checker's within 4.2E-13 relative. A reported figure must agree
+    within a relative 1E-9, or an absolute 1E-15 on a probability (divided
+    by the mission time on a PFH), plus the checker's bound. A changed rate,
+    coverage or common-cause factor moves the figure by far more.
+
+  The record of an application holds its figure, the error bound, the units
+  whose loss misses the process safety time (`late`), the states, the
+  common-cause groups and the rates. The record `design` holds the sum and
+  the mission time. Which records are made:
+  - *No claim.* An evaluation file without `risk` is not an error: the
+    records are ok, say "not reported", and carry the checker's figure, as
+    without an evaluation file. No PFH was claimed, so none rests on the
+    evaluator alone, and an evaluation made with `--no-risk` stays valid.
+  - *No figure.* Without `<risk>`, with a unit without a rate, or with fault
+    unit `node` (systematic faults), there is no `risk` record, unless the
+    evaluation reports a figure, which then fails.
+  - *Blocked figures.* An application with a process safety time needs its
+    exact latencies; when they cannot be computed, its record is not
+    computed.
+  - *Static designs.* For static designs the checker composes nothing, so
+    an evaluation file that reports a risk figure for one gets a failing
+    record.
 
 - **The log records what was checked, not what is true.** This follows
   SafeDSE's verifier. A figure whose prerequisites failed is not computed,
@@ -2075,8 +2128,8 @@ loads none.
   self-loop leaving the owner. No graph in `data/` has a self-loop, so the
   two agree on every test. The deviation is open; a test states the
   checker's rule.
-- **Limits.** The risk figure is not checked yet, and only the single-fault
-  hypothesis is composed. The order of node fault units is not compared, only
+- **Limits.** Only the single-fault hypothesis is composed, and the risk
+  figure is checked for designs with health scenarios only. The order of node fault units is not compared, only
   their names.
 
 `tests/test_check.py` covers the following:
@@ -2121,6 +2174,27 @@ loads none.
   exact guaranteed periods, mode periods and latencies equal the tool's, and
   it fails the bounds of the modes that the tool reports as violated.
 
+`tests/test_check_risk.py` covers the risk figure:
+
+- *Agreement.* The checker's figure equals the evaluator's within its
+  tolerance on:
+  - the case study (PFH 1.028E-06 per hour);
+  - the cold duplex of `data/risk` (5.369E-07, and 4.046E-06 when the slow
+    spare misses the process safety time);
+  - every record and variant of the library on cards with rates, with and
+    without a process safety time that four of them miss;
+  - 15 random designs of two applications with card or core units.
+- *IEC comparison.* On 48 points per architecture of the IEC grid (T1 of 730
+  and 8760 h, every λ_D and DC, β 10 %), the checker stays within 0.24 % of
+  the closed forms where λ_D·T1 ≤ 0.01 and below them everywhere, as
+  [Risk figure](#risk-figure) requires of the evaluator.
+- *Mutations.* Each fails the `risk` record and no other: a misreported
+  PFH, `unsafe` or `safe`; a card rate, the coverage, β or β_D changed after
+  the evaluation was made; the latency coupling flipped.
+- *Solution.* The uniformisation meets closed forms within its stated bound:
+  1oo1, a stiff repairable pair over 11,000 expected repairs, and proof
+  tests.
+
 ---
 
 ## Reuse from SafeDSE
@@ -2160,8 +2234,7 @@ reason as above.
   per-execution and systematic failures and the dormancy of cold spares. It
   counts a detected second failure as safe even where the reaction switches
   to a channel with a latent failure. It is not yet an objective of the
-  search, and the checker does not recompute it
-  ([Risk figure](#risk-figure)).
+  search ([Risk figure](#risk-figure)).
 - The takeover latency assumes fail-silent failures detected by timeout at
   the WCET, and stops at the first post-fault iteration
   ([Takeover latency](#takeover-latency)).
@@ -2185,7 +2258,8 @@ reason as above.
 - Applications that share a core have one common period
   ([Periods of several applications](#periods-of-several-applications)).
 - The checker composes health scenarios under the single-fault hypothesis
-  only, and does not check the risk figure. For a self-loop on an owner with
+  only, and checks the risk figure of designs with health scenarios only.
+  For a self-loop on an owner with
   an explicit voter, the superposition and the documented rule differ
   ([Independent checker](#independent-checker)).
 - The decoder offers interchangeable core slots separately, so equivalent

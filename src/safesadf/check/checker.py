@@ -46,6 +46,12 @@ docs/design.md#independent-checker). Their records differ:
                  service of each application, the claim
 ``latency``      per application and fault unit: the exact takeover latency,
                  the process safety time, the claim
+``risk``         per application and for the design, when the problem states
+                 ``<risk>`` and failure rates: the checker's own risk figure
+                 (:mod:`.risk`), the claim if the evaluation file reports one
+
+The risk figure is checked for designs with health scenarios only; a static
+design whose evaluation file reports one gets a failing ``risk`` record.
 """
 from __future__ import annotations
 
@@ -53,6 +59,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from types import MappingProxyType
@@ -61,6 +68,7 @@ from . import maxplus
 from .files import COST_TERMS, DesignFile, EvaluationFile, FileFormatError, read_design, \
     read_evaluation
 from . import modes as composition
+from . import risk as riskfig
 from .inputs import CheckInputError, Problem, read_problem
 from .structure import NO_PATTERN, Active, Edge, Firing, Patterns, StructureError, \
     relation_holds, repetition
@@ -76,6 +84,15 @@ LATENCY_REL_TOL = 2 * PERIOD_REL_TOL
 the tool measures the latency against a reference period raised by the back
 end's tolerance, so the figure carries that error once more
 (docs/design.md#takeover-latency)."""
+RISK_REL_TOL = Decimal("1e-9")
+"""Relative tolerance between a claimed risk figure and the checker's: the
+tool's matrix exponential in floating point agrees with the checker's
+uniformisation within 4.2e-13 relative on the problems of the tests
+(docs/design.md#independent-checker); a changed rate, coverage or
+common-cause factor moves the figure by far more."""
+RISK_ABS_TOL = Decimal("1e-15")
+"""Absolute tolerance on a claimed probability (on a PFH: divided by the
+mission time): the rounding of floating point near zero."""
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -188,6 +205,8 @@ class _Run:
         self.records: list[Record] = []
         self.figures: dict[str, object] = {}
         self.failed: set[str] = set()       # prerequisites that do not hold
+        self.latency_of: dict[str, dict[str, Fraction]] = {}
+        self.timed: set[str] = set()        # applications with all their latencies
 
     def add(self, kind: str, ok: bool, subject: str, detail: str, **data: object) -> None:
         self.records.append(Record(kind, ok, subject, detail, data))
@@ -224,7 +243,7 @@ class _Run:
             self.failed.update({"activation", "order"})
             for kind in ("memory", "period", "cost"):
                 self.not_computed(kind, ("design",))
-            return self._done()
+            return self._static_risk(ev)
         orders = {slot: order for slot, order in d.scenarios[scenario]}
         binding: dict[str, int] = {}
         for slot, order in orders.items():
@@ -234,7 +253,7 @@ class _Run:
         if firing is None:
             for kind in ("memory", "period", "cost"):
                 self.not_computed(kind, ("pattern choice",))
-            return self._done()
+            return self._static_risk(ev)
         actives, nodes = firing
         self._order(scenario, actives, nodes, binding, orders)
         times = self._wcet(d, scenario, nodes, binding, ev)
@@ -244,10 +263,18 @@ class _Run:
         self._memory(d, nodes, binding, ev)
         self._period(scenario, actives, nodes, orders, times, ev)
         self._cost(d, nodes, binding, ev)
-        return self._done()
+        return self._static_risk(ev)
 
     def _done(self) -> Report:
         return Report(tuple(self.records), self.inputs, self.figures)
+
+    def _static_risk(self, ev: EvaluationFile | None) -> Report:
+        if ev is not None and ev.risk is not None:
+            self.add("risk", False, "design",
+                     "not computed: the checker computes the risk figure of designs with health "
+                     "scenarios only, but the evaluation reports one for a static design",
+                     computed=False)
+        return self._done()
 
     # ---- files -----------------------------------------------------------
     def _evaluation(self) -> EvaluationFile | None:
@@ -781,6 +808,8 @@ class _Run:
             self.failed.update({"scenarios", "activation", "order"})
             for kind in ("memory", "period", "cost"):
                 self.not_computed(kind, ("scenarios",))
+            if p.safety.risk is not None or (ev is not None and ev.risk is not None):
+                self.not_computed("risk", ("scenarios",))
             return self._done()
 
         want, have = list(comp.scenarios), set(d.scenarios)
@@ -832,6 +861,7 @@ class _Run:
         self._memory(d, nodes, binding, ev)
         self._mode_timing(comp, orders, times, ev)
         self._cost(d, nodes, binding, ev)
+        self._risk(comp, ev)
         return self._done()
 
     def _mode_activation(self, name: str, sc: composition.Combined, here: dict[str, int]) -> None:
@@ -1016,12 +1046,14 @@ class _Run:
                          computed=True, mode=h, scenarios=names, exact=str(value),
                          value=float(value), services=bounds)
             for a in g.apps:
+                complete = True
                 for u in comp.units:
                     try:
                         found = composition.latency(comp, g, a, u)
                     except (maxplus.Undefined, maxplus.Deadlock, maxplus.InvalidModel) as e:
                         self.add("latency", False, f"{a} on loss of {u}",
                                  f"the exact latency is not defined: {e}", computed=False)
+                        complete = False
                         continue
                     if found is None:
                         continue
@@ -1045,6 +1077,8 @@ class _Run:
                              + (", as reported" if ev is not None else ""),
                              computed=True, exact=str(value), value=float(value),
                              reference=str(mu), output_lost=lost, pst=pst)
+                if complete:
+                    self.timed.add(a)
         if ev is not None:
             app_order = [a.name for a in p.apps]
             if set(ev.period) != set(app_order):
@@ -1066,3 +1100,110 @@ class _Run:
         self.figures["period"] = period_of
         self.figures["mode_periods"] = modes_of
         self.figures["latency"] = latency_of
+        self.latency_of = latency_of
+
+    # ---- the risk figure -------------------------------------------------
+    def _risk(self, comp: composition.Composition, ev: EvaluationFile | None) -> None:
+        """One ``risk`` record per application and one for the design
+        (docs/design.md#independent-checker): the checker's own chain over
+        its composition, the latency coupling with its exact latencies, its
+        own transient solution, and the claim of the evaluation file."""
+        p = self.p
+        claim = ev.risk if ev is not None else None
+        params = p.safety.risk
+        if params is None:
+            if claim is not None:
+                self.add("risk", False, "design", "the evaluation reports a risk figure, but the "
+                         "safety specification has no <risk> element", computed=False)
+            return
+        try:
+            rates = riskfig.unit_rates(p, comp)
+        except riskfig.NoRates as e:
+            if claim is not None:
+                self.add("risk", False, "design",
+                         f"not computed: {e}; the evaluation reports a risk figure",
+                         computed=False)
+            return
+        groups = riskfig.ccf_groups(p, comp)
+        mission = params.mission
+        hours = Decimal(mission.numerator) / Decimal(mission.denominator)
+        needs = ("design", "pattern choice", "core", "scenarios", "activation", "order", "wcet")
+        said = "" if ev is None else \
+            ", as reported" if claim is not None else ", not reported in the evaluation file"
+        found: dict[str, riskfig.AppFigure] = {}
+        for app in (a.name for a in p.apps):
+            pst = p.pst.get(app)
+            if pst is not None and app not in self.timed:
+                self.add("risk", False, app,
+                         f"not computed: {app} has a process safety time, and its exact takeover "
+                         f"latencies could not be computed", computed=False,
+                         blocked_by=[n for n in needs if n in self.failed] or ["latency"])
+                continue
+            late = frozenset(u for u, v in self.latency_of.get(app, {}).items()
+                             if pst is not None and v > pst)
+            fig = riskfig.app_figure(p, comp, app, rates, groups, late)
+            found[app] = fig
+            bad: list[str] = []
+            claimed = claim.applications.get(app) if claim is not None else None
+            if claim is not None and claimed is None:
+                bad.append(f"the evaluation reports no risk figure for {app}")
+            elif claimed is not None:
+                for key, exact, floor in (("pfh", fig.pfh, (RISK_ABS_TOL + fig.bound) / hours),
+                                          ("unsafe", fig.unsafe, RISK_ABS_TOL + fig.bound),
+                                          ("safe", fig.safe, RISK_ABS_TOL + fig.bound)):
+                    if not _agrees(claimed[key], exact, floor):
+                        bad.append(f"the evaluation reports {key} {claimed[key]!r}, the checker "
+                                   f"computes {float(exact):.10g}")
+            self.add("risk", not bad, app,
+                     "; ".join(bad) if bad else
+                     f"PFH {float(fig.pfh):.6g} per hour over {float(hours):g} h (unsafe "
+                     f"{float(fig.unsafe):.6g}, safe {float(fig.safe):.6g} at the mission time, "
+                     f"each within {float(fig.bound):.1e}); {len(fig.chain.states)} states"
+                     + (f", detected losses of {sorted(late)} beyond the process safety time "
+                        f"{pst}" if late else "") + said,
+                     computed=True, pfh=float(fig.pfh), unsafe=float(fig.unsafe),
+                     safe=float(fig.safe), error_bound=float(fig.bound), late=sorted(late),
+                     pst=pst, states=list(fig.chain.states), transitions=len(fig.chain.rates),
+                     groups=[sorted(g) for g in groups],
+                     rates={u: str(r) for u, r in rates.items()},
+                     **({"claimed": dict(claimed) if claimed is not None else None}
+                        if claim is not None else {}))
+        figures: dict[str, object] = {
+            "pfh": None, "mission_time": float(hours),
+            "applications": {a: {"pfh": float(f.pfh), "unsafe": float(f.unsafe),
+                                 "safe": float(f.safe), "error_bound": float(f.bound)}
+                             for a, f in found.items()}}
+        if len(found) < len(p.apps):
+            self.add("risk", False, "design", "not computed: the figure of some application could "
+                     "not be computed", computed=False, blocked_by=["risk"])
+        else:
+            total = sum((f.pfh for f in found.values()), Decimal(0))
+            floor = (RISK_ABS_TOL * len(found) + sum((f.bound for f in found.values()),
+                                                     Decimal(0))) / hours
+            bad = []
+            if claim is not None:
+                if not _agrees(claim.pfh, total, floor):
+                    bad.append(f"the evaluation reports PFH {claim.pfh!r}, the checker computes "
+                               f"{float(total):.10g}")
+                if abs(Fraction(claim.mission_time) - mission) > mission / 10**12:
+                    bad.append(f"the evaluation is for a mission time of {claim.mission_time!r} h, "
+                               f"the problem states {float(mission):g} h")
+                extra = sorted(set(claim.applications) - set(found))
+                if extra:
+                    bad.append(f"the evaluation reports risk figures of {extra}, which are not "
+                               f"applications of the problem")
+            self.add("risk", not bad, "design",
+                     "; ".join(bad) if bad else
+                     f"PFH {float(total):.6g} per hour over {float(hours):g} h, the sum over "
+                     f"{list(found)}" + said,
+                     computed=True, pfh=float(total), mission_time=float(hours),
+                     **({"claimed": {"pfh": claim.pfh, "mission_time": claim.mission_time}}
+                        if claim is not None else {}))
+            figures["pfh"] = float(total)
+        self.figures["risk"] = figures
+
+
+def _agrees(claimed: float, exact: Decimal, floor: Decimal) -> bool:
+    """Whether a claimed figure is within the relative tolerance of the
+    checker's, or within ``floor`` of it."""
+    return abs(Decimal(claimed) - exact) <= RISK_REL_TOL * abs(exact) + floor

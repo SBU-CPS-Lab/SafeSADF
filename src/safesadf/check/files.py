@@ -10,6 +10,7 @@ checker, so that a broken design gets a record that says what is wrong.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,10 +48,25 @@ class DesignFile:
 
 
 @dataclass(frozen=True)
+class RiskFigures:
+    """The risk figure that the tool reports: the design's PFH, the mission
+    time, and per application its PFH and the probabilities of ``unsafe``
+    and ``safe`` at the mission time."""
+    pfh: float
+    mission_time: float
+    applications: Mapping[str, Mapping[str, float]]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "applications", MappingProxyType(
+            {a: MappingProxyType(dict(x)) for a, x in self.applications.items()}))
+
+
+@dataclass(frozen=True)
 class EvaluationFile:
     """Figures that the tool reports for a design: ``period`` per
     application, the cost terms, ``memory`` per slot as (used, capacity),
-    and the execution time of every node per health scenario."""
+    the execution time of every node per health scenario, and optionally the
+    periods per mode, the latencies and the risk figure."""
     problem: str | None
     period: Mapping[str, float]
     costs: Mapping[str, int] | None
@@ -58,6 +74,7 @@ class EvaluationFile:
     exec_time: Mapping[str, Mapping[str, int]]
     mode_periods: Mapping[str, Mapping[str, float]] | None = None
     latency: Mapping[str, Mapping[str, float]] | None = None
+    risk: RiskFigures | None = None
 
     def __post_init__(self) -> None:
         for name in ("period", "costs", "memory", "exec_time", "mode_periods", "latency"):
@@ -100,6 +117,15 @@ def _int(where: str, x: object, low: int = 0, high: int | None = None) -> int:
         raise FileFormatError(f"{where}: {x!r} is not an integer from {low}"
                               + (f" to {high}" if high is not None else ""))
     return x
+
+
+def _num(where: str, x: object, positive: bool = False, high: float | None = None) -> float:
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x) or x < 0 \
+            or (positive and x == 0) or (high is not None and x > high):
+        raise FileFormatError(f"{where}: {x!r} is not a finite number "
+                              + ("> 0" if positive else ">= 0")
+                              + (f" and <= {high}" if high is not None else ""))
+    return float(x)
 
 
 def _str(where: str, x: object) -> str:
@@ -166,7 +192,7 @@ def read_design(path: str | Path) -> DesignFile:
 
 def read_evaluation(path: str | Path) -> EvaluationFile:
     doc = _head(_load(path), EVALUATION_FORMAT, ("period", "memory", "execution_times"),
-                ("costs", "mode_periods", "latency"))
+                ("costs", "mode_periods", "latency", "risk"))
     if not isinstance(doc["period"], dict):
         raise FileFormatError("period must be an object")
     period = {}
@@ -212,5 +238,19 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
                     raise FileFormatError(f"{key}[{app!r}][{k!r}]: {v!r} is not a number >= 0")
             found[app] = MappingProxyType(dict(per))
         figures[key] = found
+    risk = None
+    if "risk" in doc:
+        r = _obj("risk", doc["risk"], ("pfh", "mission_time", "applications"))
+        if not isinstance(r["applications"], dict):
+            raise FileFormatError("risk.applications must be an object")
+        apps = {}
+        for app, x in r["applications"].items():
+            where = f"risk.applications[{app!r}]"
+            x = _obj(where, x, ("pfh", "unsafe", "safe"))
+            apps[app] = {"pfh": _num(f"{where}.pfh", x["pfh"]),
+                         "unsafe": _num(f"{where}.unsafe", x["unsafe"], high=1),
+                         "safe": _num(f"{where}.safe", x["safe"], high=1)}
+        risk = RiskFigures(_num("risk.pfh", r["pfh"]),
+                           _num("risk.mission_time", r["mission_time"], positive=True), apps)
     return EvaluationFile(doc.get("problem"), period, costs, memory, exec_time,
-                          figures["mode_periods"], figures["latency"])
+                          figures["mode_periods"], figures["latency"], risk)

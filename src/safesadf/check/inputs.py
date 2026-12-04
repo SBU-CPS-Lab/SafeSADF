@@ -21,6 +21,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from types import MappingProxyType
 
@@ -124,13 +125,15 @@ class ScenarioApp:
 
 @dataclass(frozen=True)
 class CoreType:
-    """``modes`` maps a mode to the price of a core in it."""
+    """``modes`` maps a mode to the price of a core in it; ``rate`` is the
+    dangerous failure rate of one core per hour (``None``: not stated)."""
     model: str
     modes: Mapping[str, int]
     max_sil: int
     mem: int
     partitionable: bool
     partition_cost: int
+    rate: Fraction | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "modes", MappingProxyType(dict(self.modes)))
@@ -147,9 +150,12 @@ class Slot:
 
 @dataclass(frozen=True)
 class Platform:
+    """``cards`` holds the price and ``card_rates`` the dangerous failure rate
+    per hour (``None``: not stated) of every candidate card."""
     name: str
     slots: tuple[Slot, ...]
     cards: tuple[int, ...]
+    card_rates: tuple[Fraction | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -169,10 +175,24 @@ class Wcet:
 
 
 @dataclass(frozen=True)
+class Risk:
+    """The parameters of the risk figure (``<risk>``), exact: the coverage,
+    the common-cause factors of undetected and detected failures, the mission
+    time, and the optional repair time and proof-test interval, in hours."""
+    coverage: Fraction
+    beta: Fraction
+    beta_detected: Fraction
+    mission: Fraction
+    repair: Fraction | None = None
+    interval: Fraction | None = None
+
+
+@dataclass(frozen=True)
 class Safety:
     """``fault_unit`` is ``fcr``, ``core`` or ``node``; ``loss`` maps
     actors (``actor`` or ``app.actor``) to their loss reaction, ``fail_safe``
-    or ``drop``, with ``default_loss`` for the others."""
+    or ``drop``, with ``default_loss`` for the others; ``risk`` holds the
+    parameters of the risk figure, if the file states them."""
     fault_model: str = "random_hw"
     profile: str | None = None
     promotion: bool = True
@@ -181,6 +201,7 @@ class Safety:
     fault_unit: str = "fcr"
     default_loss: str = "fail_safe"
     loss: Mapping[str, str] = field(default_factory=dict)
+    risk: Risk | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sil", MappingProxyType(dict(self.sil)))
@@ -245,7 +266,8 @@ class Pattern:
     holds (role, wcet_type) in record order; ``edges`` (from, to, tokens).
     ``variants`` maps a variant to its nominal mode and its own reactions
     (``None``: the record's ``reactions``); a record without modes has the
-    variant ``default`` in which every role is on."""
+    variant ``default`` in which every role is on. ``failure_mode`` is the
+    record's ``failure_mode`` (``masking``, ``operational``, ...)."""
     id: str
     components: tuple[tuple[str, str], ...]
     edges: tuple[tuple[str, str, int], ...]
@@ -259,6 +281,7 @@ class Pattern:
         default_factory=lambda: {DEFAULT: ({}, None)})
     reactions: tuple[React, ...] = ()
     moded: bool = False
+    failure_mode: str | None = None
 
     @property
     def roles(self) -> tuple[str, ...]:
@@ -362,6 +385,23 @@ class _Xml:
             raise self.fail(el, f"{attr}={raw!r} is not a whole number")
         value = int(number)
         if (low is not None and value < low) or (high is not None and value > high):
+            raise self.fail(el, f"{attr}={raw!r} is out of range")
+        return value
+
+    def number(self, el: ET.Element, attr: str, default: object = _REQUIRED,
+               low: Fraction | int = 0, high: Fraction | int | None = None,
+               positive: bool = False) -> Fraction:
+        """A finite decimal number, exactly: ``5e-6`` is 1/200000."""
+        if attr not in el.attrib:
+            if default is _REQUIRED:
+                raise self.fail(el, f"missing attribute {attr!r}")
+            return default  # type: ignore[return-value]
+        raw = el.attrib[attr]
+        try:
+            value = Fraction(raw.strip())
+        except (ValueError, ZeroDivisionError):
+            raise self.fail(el, f"{attr}={raw!r} is not a finite number") from None
+        if value < low or (high is not None and value > high) or (positive and value == 0):
             raise self.fail(el, f"{attr}={raw!r} is out of range")
         return value
 
@@ -542,31 +582,38 @@ def read_platform(path: str) -> Platform:
         mem = x.int(p, "mem", 0, low=0) or max(
             (x.int(m, "mem", 0, low=0) for m in p.findall("mode")), default=0)
         ct = CoreType(x.text(p, "model"), modes or {DEFAULT: 0}, x.int(p, "max_sil", 4, 0, 4), mem,
-                      x.bool(p, "partitionable", False), x.int(p, "partition_cost", 0, low=0))
+                      x.bool(p, "partitionable", False), x.int(p, "partition_cost", 0, low=0),
+                      x.number(p, "failure_rate", None))
         if seen.setdefault(ct.model, ct) != ct:
             raise x.fail(p, "this model was declared before with other attributes")
         return ct
 
     slots: list[Slot] = []
     cards: list[int] = []
+    rates: list[Fraction | None] = []
     if x.root.find("fcr_template") is not None:
         for t in x.root.findall("fcr_template"):
             content = [(core(p), x.int(p, "count", 1, low=1)) for p in t.findall("processor")]
             price = x.int(t, "monetary", 0, low=0)
+            rate = x.number(t, "failure_rate", None)
             for _ in range(x.int(t, "max_instances", 1, low=1)):
                 cards.append(price)
+                rates.append(rate)
                 for ct, count in content:
                     for _ in range(count):
                         slots.append(Slot(len(slots), ct, len(cards) - 1))
     else:
+        # the flat dialect: every processor is a card of its own, which fails
+        # at the processor's rate
         for p in x.root.findall("processor"):
             ct = core(p)
             for _ in range(x.int(p, "number", 1, low=1)):
                 cards.append(0)
+                rates.append(ct.rate)
                 slots.append(Slot(len(slots), ct, len(cards) - 1))
     if not slots:
         raise CheckInputError(path, "the platform has no core")
-    return Platform(x.root.get("name", "platform"), tuple(slots), tuple(cards))
+    return Platform(x.root.get("name", "platform"), tuple(slots), tuple(cards), tuple(rates))
 
 
 def read_wcet(path: str) -> Wcet:
@@ -648,9 +695,20 @@ def read_safety(path: str) -> Safety:
         found = loss(a, None)
         if found is not None:
             losses[name] = found
+    elements = x.root.findall("risk")
+    if len(elements) > 1:
+        raise x.fail(elements[1], "a second <risk> element")
+    risk = None
+    if elements:
+        r = elements[0]
+        beta = x.number(r, "beta", high=1)
+        risk = Risk(x.number(r, "coverage", high=1), beta, x.number(r, "beta_detected", beta, high=1),
+                    x.number(r, "mission_time", positive=True),
+                    x.number(r, "repair_time", None, positive=True),
+                    x.number(r, "proof_test_interval", None, positive=True))
     return Safety(fault_model, x.root.get("cost_profile"), x.bool(x.root, "allow_promotion", True),
                   x.int(default, "sil", 0, 0, 4) if default is not None else 0, sil,
-                  unit, loss(default, "fail_safe") or "fail_safe", losses)
+                  unit, loss(default, "fail_safe") or "fail_safe", losses, risk)
 
 
 def read_costs(path: str) -> CostModel:
@@ -787,6 +845,9 @@ def read_catalogue(path: str) -> tuple[Pattern, ...]:
                                  mode(r.get("post"), where_r), r["outcome"]))
             return tuple(out)
 
+        failure_mode = rec.get("failure_mode")
+        if failure_mode is not None and not isinstance(failure_mode, str):
+            raise bad("'failure_mode' must be a string")
         moded = any(k in rec for k in ("detector", "variants", "reactions"))
         variants: dict[str, tuple[Mode, tuple[React, ...] | None]] = {}
         raw = rec.get("variants")
@@ -808,7 +869,8 @@ def read_catalogue(path: str) -> tuple[Pattern, ...]:
                                 frozenset(items("covers_faults", str)),
                                 whole(rec.get("recurring_cost_units", 0), "recurring_cost_units"),
                                 variants,
-                                reactions(rec.get("reactions") or [], "reactions"), moded))
+                                reactions(rec.get("reactions") or [], "reactions"), moded,
+                                failure_mode))
     ids = [p.id for p in patterns]
     if not patterns or len(set(ids)) != len(ids):
         raise CheckInputError(path, "the catalogue needs at least one record and unique ids")

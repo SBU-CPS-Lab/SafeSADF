@@ -33,6 +33,11 @@ def main(argv: list[str] | None = None) -> int:
         costs = report.figures.get("costs")
         if costs:
             print("costs: " + ", ".join(f"{k} {v}" for k, v in costs.items()))
+        risk = report.figures.get("risk")
+        if risk and risk["pfh"] is not None:
+            print(f"risk: PFH {risk['pfh']:.6g} per hour over {risk['mission_time']:g} h ("
+                  + ", ".join(f"{a} {x['pfh']:.6g}" for a, x in risk["applications"].items())
+                  + ")")
         for r in report.failed():
             print(f"FAIL {r.kind} {r.subject}: {r.detail}")
     failed = len(report.failed())

@@ -16,7 +16,8 @@ bound in some scenario, priced as in the static case:
 
 :meth:`Analysis.to_dict` is the evaluation file
 (docs/inputs.md#evaluation-file) with the keys ``mode_periods`` and
-``latency``, which the independent checker compares with its exact figures.
+``latency``, and ``risk`` when the risk figure was computed, which the
+independent checker compares with its own figures.
 """
 from __future__ import annotations
 
@@ -83,6 +84,11 @@ class Analysis:
                                   for s, x in sorted(t.exec_time.items())}
         doc["mode_periods"] = {a: t.mode_periods(a) for a in sorted(apps)}
         doc["latency"] = {a: t.latency(a) for a in sorted(apps) if t.latency(a)}
+        if self.risk is not None:
+            r = self.risk
+            doc["risk"] = {"pfh": r.pfh, "mission_time": r.mission_time,
+                           "applications": {a: {"pfh": x.pfh, "unsafe": x.unsafe, "safe": x.safe}
+                                            for a, x in r.applications.items()}}
         return doc
 
     def to_json(self) -> str:

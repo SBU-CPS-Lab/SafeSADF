@@ -67,7 +67,7 @@ here but not written.
 | `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations; the evaluation file | done (static designs) |
 | `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2 | done |
 | `evaluate/timing.py` | per-mode timing of a design with health scenarios: checks against the composition, guaranteed throughput per group, period per health mode (the region of its scenarios), takeover latency per application and fault unit (alternation over application scenarios), violations of the per-mode bounds and process safety times | done |
-| `evaluate/analysis.py` | analysis of one design with health scenarios: timing, costs and memory over the nodes bound in some scenario, risk; the evaluation file with mode periods and latencies | done |
+| `evaluate/analysis.py` | analysis of one design with health scenarios: timing, costs and memory over the nodes bound in some scenario, risk; the evaluation file with mode periods, latencies and the risk figure | done |
 | `evaluate/risk.py` | risk figure: a Markov chain per application over the health modes (failure rates per fault unit, coverage, common cause, takeover latency against the process safety time, optional repair and proof tests), PFH over the mission time | done |
 | `search/objectives.py` | metrics that can be objectives, the constraint vector (one entry per kind of violation, normalised), `Outcome`, design digest | done (static designs) |
 | `search/operators.py` | block crossover (actor units, priority and mode genes), block mutation with join, duplicates by decoded design | done |
@@ -77,7 +77,8 @@ here but not written.
 | `check/inputs.py`, `check/files.py` | the checker's own readers of the problem file and every input format (templates with modes, fault units, loss reactions, per-mode bounds, FSM-SADF applications), of the design file and of the evaluation file | done |
 | `check/structure.py` | the checker's own admissibility, slot layout, direct application of the chosen patterns, repetition vector and unfolding | done |
 | `check/modes.py` | the checker's own composition of health scenarios (single fault) and exact timing: groups, period per health mode, takeover latency | done |
-| `check/checker.py`, `check/__main__.py` | the independent checker: records per check, exact periods per group of applications, periods per mode and latencies of designs with health scenarios, comparison with the evaluation file, check log; `python -m safesadf.check` | done (risk not checked) |
+| `check/risk.py` | the checker's own risk figure: the chain per application from its composition, rates and exact latencies, solved by uniformisation in decimal arithmetic with a stated error bound | done |
+| `check/checker.py`, `check/__main__.py` | the independent checker: records per check, exact periods per group of applications, periods per mode, latencies and the risk figure of designs with health scenarios, comparison with the evaluation file, check log; `python -m safesadf.check` | done (risk of designs with health scenarios only) |
 | `cli.py` | `safesadf search`, `safesadf analyse` | done (the checker is `python -m safesadf.check`) |
 
 ## Import rule
@@ -178,7 +179,7 @@ latency_queries(health, group: GroupModel) -> (LatencyQuery(application, model, 
 analyse(problem, design, backend=None, superposition=None, latency=True, with_risk=True)
     -> Analysis(problem, timing: ModeTiming, costs: Costs | None, memory, violations, risk)
 Analysis.feasible, .to_dict(), .to_json(), .save(path)   # the evaluation file with
-                                                         # mode_periods and latency
+                                                         # mode_periods, latency and risk
 
 # evaluate/risk.py (docs/design.md#risk-figure)
 risk(problem, design, timing: ModeTiming | None = None, backend=None, superposition=None)
@@ -231,6 +232,15 @@ compose(problem, patterns, choice: {app: {actor: (pattern, variant)}}, binding)
 groups(problem, composition, orders, times) -> [Group(apps, copies, model, load)]
 mode_period(model, scenarios), reference(model, nominal) -> Fraction
 latency(composition, group, app, unit) -> (value, mu, nominal, fault, lost) | None
+Composition.roles: {(app, node): (actor, pattern | None, role)}, .node_of: {app.copy: (app, node)}
+# check/risk.py: the checker's risk figure (docs/design.md#independent-checker)
+unit_rates(problem, composition) -> {unit: Fraction}      # raises NoRates (node units, missing rate)
+ccf_groups(problem, composition) -> (frozenset[unit], ...)
+chain(problem, composition, app, rates, groups, late, risk) -> Chain(states, rates: {(a, b): Fraction},
+                                                                     tests: {state: state})
+solve(chain, mission, interval=None) -> Solution(probability: {state: Decimal}, bound: Decimal)
+app_figure(problem, composition, app, rates, groups, late) -> AppFigure(application, pfh, unsafe,
+                                                                         safe, bound, chain, late)
 
 # design.py (imports nothing from the package; a malformed design raises DesignError)
 DesignMismatch(ValueError)                                       # a design that does not fit its problem
@@ -333,7 +343,6 @@ Planned:
 ```python
 Decoder with variants and recovery bindings                          # pattern gene over variants; recovery block
 Decoder and search over applications with scenarios                # genome per application scenario
-Checker of the risk figure
 search with other algorithms and constraint handling (experiment switches)
 ```
 

@@ -205,13 +205,12 @@ def analyse(args: argparse.Namespace) -> int:
     for line in _report(analysis, problem):
         print(line)
     status = 0 if analysis.feasible else 1
-    report = {"evaluation": analysis.to_dict(),
+    evaluation = analysis.to_dict()
+    report = {"evaluation": evaluation,
               "violations": [{"kind": v.kind, "subject": v.subject, "amount": v.amount}
                              for v in analysis.violations]}
-    if analysis.risk is not None:
-        report["risk"] = {"pfh": analysis.risk.pfh, "mission_time": analysis.risk.mission_time,
-                          "applications": {a: {"pfh": x.pfh, "unsafe": x.unsafe, "safe": x.safe}
-                                           for a, x in analysis.risk.applications.items()}}
+    if "risk" in evaluation:
+        report["risk"] = evaluation["risk"]
     if args.evaluation is not None:
         analysis.save(args.evaluation)
     if args.check:

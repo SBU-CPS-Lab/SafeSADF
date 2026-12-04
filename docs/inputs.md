@@ -209,6 +209,7 @@ memory entry and two execution times.
 | `execution_times` | per health scenario, the execution time of every bound node on its core |
 | `mode_periods` | optional, designs with health scenarios: per application, the period of every health mode in which it runs (`nominal`, `takeover_<unit>`, `post_<unit>`) |
 | `latency` | optional, designs with health scenarios: per application, the takeover latency on the loss of every fault unit that it survives with an output |
+| `risk` | optional, designs with health scenarios whose problem states `<risk>` and failure rates: `pfh`, the design's average frequency of dangerous failure per hour; `mission_time` in hours; `applications`, per application its `pfh` and the probabilities `unsafe` and `safe` at the mission time ([design.md](design.md#risk-figure)) |
 
 `costs` may be left out when the problem has no cost model; the checker
 then fails its `cost` record. For a design with health scenarios, `period`
@@ -218,11 +219,18 @@ design with health scenarios (the case study, exact) adds:
 
 ```json
   "mode_periods": {"uav": {"nominal": 45.0, "post_f1": 45.0, "post_f2": 45.0, "post_f3": 45.0}},
-  "latency": {"uav": {"f1": 45.0, "f2": 90.0, "f3": 45.0}}
+  "latency": {"uav": {"f1": 45.0, "f2": 90.0, "f3": 45.0}},
+  "risk": {"pfh": 1.02814e-06, "mission_time": 87600.0,
+           "applications": {"uav": {"pfh": 5.38953e-07, "unsafe": 0.0472123, "safe": 4.33582e-06},
+                            "video": {"pfh": 4.89191e-07, "unsafe": 0.0428531, "safe": 3.44562e-05}}}
 ```
 
-Reading is as strict as for the design file. Constraint violations are not
-part of the file: they follow from the figures and the problem's bounds.
+(The risk figures are shortened to six digits here; the file has full
+precision.) `analyse` writes `risk` unless it was asked to leave the risk
+figure out (`--no-risk`). Reading is as strict as for the design file;
+probabilities lie between 0 and 1, and no number may be negative or not
+finite. Constraint violations are not part of the file: they follow from the
+figures and the problem's bounds.
 
 ## Check log
 
@@ -258,7 +266,13 @@ A figure that could not be computed has a failing record with
 design with health scenarios the figures add `mode_periods` (per application
 and mode) and `latency` (per application and unit), as exact fractions and
 values, and the records `scenarios`, `mode_period` and `latency`
-([design.md](design.md#independent-checker)).
+([design.md](design.md#independent-checker)). When the problem states
+`<risk>` and failure rates, the figures add `risk`. It has the same keys as
+in the evaluation file, with each application's `error_bound`, the
+checker's bound on the error of its probabilities. The log then has one
+`risk` record per application (the figure, `error_bound`, the units whose
+loss misses the process safety time in `late`, `states`, `groups`, `rates`,
+and `claimed` when there is an evaluation file), and one for the design.
 
 ## Search results
 

@@ -60,7 +60,10 @@ class Combined:
 class Composition:
     """The scenarios in product order, their state machine, the fault units
     (name -> members as (app, node)), the unfolded active graph of every
-    (application, application scenario) and its output copies."""
+    (application, application scenario) and its output copies. ``roles``
+    maps every node (app, node) of the chosen patterns to its actor, pattern
+    (``None`` without a catalogue) and role; ``node_of`` every firing copy
+    (``app.copy``) to its node."""
     scenarios: dict[str, Combined]
     transitions: dict[str, tuple[str, ...]]
     initial: str
@@ -68,6 +71,8 @@ class Composition:
     actives: dict[tuple[str, str | None], Active]
     outputs: dict[tuple[str, str | None], tuple[str, ...]]
     health_modes: list[str] = field(default_factory=list)
+    roles: dict[tuple[str, str], tuple[str, str | None, str]] = field(default_factory=dict)
+    node_of: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def in_mode(self, health: str) -> list[Combined]:
         return [c for c in self.scenarios.values() if c.health == health]
@@ -274,8 +279,11 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
                 fires.update(firing(x, local[(x.app, x.name)], chosen.get(x.app)))
         scenarios[name(h, combo)] = Combined(name(h, combo), h, kind, unit, chosen, fires,
                                              services, lost)
+    roles = {(x.app, node): (x.name, x.pattern.id if x.pattern is not None else None, role)
+             for x in actors for role, node in x.roles.items()}
     return Composition(scenarios, transitions, name(*start), units, actives, outputs,
-                       [h for h in healths if any(c.health == h for c in scenarios.values())])
+                       [h for h in healths if any(c.health == h for c in scenarios.values())],
+                       roles, node_of)
 
 
 # ---------------------------------------------------------------------------

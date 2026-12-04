@@ -418,7 +418,10 @@ report.failed()                 # (): every record is ok
 A `Checker` reads its problem once and can check many designs. For a problem
 with pattern modes or applications with scenarios, it composes the health
 scenarios itself and checks every scenario, the period of every mode and the
-takeover latencies ([design.md](design.md#independent-checker)).
+takeover latencies. When the problem states `<risk>` and failure rates, it
+also recomputes the risk figure of every application by its own method and
+compares it with the evaluation file's `risk`, if there is one
+([design.md](design.md#independent-checker)).
 
 ### Analysing a design
 
@@ -446,18 +449,19 @@ figure ([design.md](design.md#analysis-of-a-design)). On the case study
 # memory: slot 0 0/1000, slot 1 0/1000, slot 2 0/1000, slot 3 0/1000
 # risk: PFH 1.028e-06 per hour over 87600 h (uav 5.39e-07, video 4.892e-07)
 # no violation
-# checker: pass, 137 records
+# checker: pass, 140 records
 ```
 
 SDF3's latencies carry the reference period's tolerance (45.0005 for the
 exact 45). Options:
 
-- `--evaluation OUT` writes the evaluation file, with the periods per mode
-  and the latencies ([inputs.md](inputs.md#evaluation-file));
+- `--evaluation OUT` writes the evaluation file, with the periods per mode,
+  the latencies and the risk figure ([inputs.md](inputs.md#evaluation-file));
 - `--json OUT` writes the report: the evaluation, the violations, the risk
   figure and the result of the check;
 - `--check` re-validates the design and its evaluation with the independent
-  checker;
+  checker, which recomputes the risk figure too
+  ([design.md](design.md#independent-checker));
 - `--no-latency` and `--no-risk` leave those figures out.
 
 The exit status is 0 when the design meets every constraint (and passes the
