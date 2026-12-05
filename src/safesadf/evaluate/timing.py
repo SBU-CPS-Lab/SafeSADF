@@ -160,6 +160,13 @@ class ModeTiming:
         it survives with an output."""
         return {x.unit: x.value for x in self.latencies if x.application == app}
 
+    def latency_reference(self, app: str) -> float | None:
+        """The period of the nominal output schedule against which the
+        takeover latencies of an application are measured, ``None`` when it
+        has none (docs/design.md#takeover-latency)."""
+        refs = {x.reference for x in self.latencies if x.application == app}
+        return max(refs) if refs else None
+
     def late(self, app: str) -> frozenset[str]:
         """The fault units on whose loss the takeover latency of an
         application exceeds its process safety time (its ``latency``

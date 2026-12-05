@@ -620,6 +620,22 @@ def test_a_malformed_risk_entry_is_a_reading_error(tmp_path: Path, risk_entry: d
         read_evaluation(path)
 
 
+@pytest.mark.parametrize("reference, message", [
+    ([45.0], "latency_reference must be an object"),
+    ({"a": 0}, r"latency_reference\['a'\]"),
+    ({"a": -45.0}, r"latency_reference\['a'\]"),
+    ({"a": "45"}, r"latency_reference\['a'\]"),
+])
+def test_a_malformed_latency_reference_is_a_reading_error(tmp_path: Path, reference: object,
+                                                          message: str) -> None:
+    doc = {"format": "safesadf-evaluation", "version": 1, "period": {"a": 1.0}, "memory": [],
+           "execution_times": {}, "latency_reference": reference}
+    path = tmp_path / "e.json"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(FileFormatError, match=message):
+        read_evaluation(path)
+
+
 # ---------------------------------------------------------------------------
 # The command
 # ---------------------------------------------------------------------------

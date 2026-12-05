@@ -80,9 +80,14 @@ PERIOD_REL_TOL = Fraction(1, 100_000)
 """Relative tolerance between a claimed period and the exact one: SDF3
 prints six significant digits (docs/design.md#analysis-kernel)."""
 LATENCY_REL_TOL = 2 * PERIOD_REL_TOL
-"""Relative tolerance between a claimed takeover latency and the exact one:
-the tool measures the latency against a reference period raised by the back
-end's tolerance, so the figure carries that error once more
+"""Relative tolerance between a claimed takeover latency and the exact one
+for SDF3's six digits: the figure is the difference of two latencies that
+SDF3 prints. The reference term of :func:`latency_tolerance` comes on top
+(docs/design.md#independent-checker)."""
+REFERENCE_REL_TOL = (1 + PERIOD_REL_TOL) ** 2 - 1
+"""Largest relative distance between the reference period of claimed
+latencies and the exact nominal period: SDF3's period, within
+PERIOD_REL_TOL of the exact one, raised by the back end's tolerance
 (docs/design.md#takeover-latency)."""
 RISK_REL_TOL = Decimal("1e-9")
 """Relative tolerance between a claimed risk figure and the checker's: the
@@ -152,6 +157,18 @@ class Report:
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(self.to_json())
+
+
+def latency_tolerance(value: Fraction, mu: Fraction, reference: float | None) -> Fraction:
+    """The largest distance between a claimed takeover latency and the exact
+    one ``value``, whose nominal period is ``mu``, when the claim was
+    measured against the reference period ``reference`` (the largest one
+    REFERENCE_REL_TOL allows when the evaluation does not state it). The
+    claim carries the reference's excess over ``mu`` twice, once in the
+    reference and once in the difference of the two latencies, plus SDF3's
+    six digits (docs/design.md#independent-checker)."""
+    excess = abs(Fraction(reference) - mu) if reference is not None else REFERENCE_REL_TOL * mu
+    return 2 * excess + LATENCY_REL_TOL * max(value, mu)
 
 
 class Checker:
@@ -1066,7 +1083,13 @@ class _Run:
                                    f"time {pst}")
                     if ev is not None:
                         c = (ev.latency or {}).get(a, {}).get(u)
-                        if c is None or abs(Fraction(c) - value) > LATENCY_REL_TOL * max(value, mu):
+                        ref = (ev.latency_reference or {}).get(a)
+                        if ref is not None and abs(Fraction(ref) - mu) > REFERENCE_REL_TOL * mu:
+                            bad.append(f"the evaluation measures latencies against the period "
+                                       f"{ref}, the exact nominal period is {mu} "
+                                       f"({float(mu):.6g})")
+                        elif c is None or abs(Fraction(c) - value) > \
+                                latency_tolerance(value, mu, ref):
                             bad.append(f"the evaluation reports latency {c}, the exact one is "
                                        f"{value} ({float(value):.6g})")
                     self.add("latency", not bad, f"{a} on loss of {u}",

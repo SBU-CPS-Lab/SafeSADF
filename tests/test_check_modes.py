@@ -211,6 +211,54 @@ def test_a_wrong_latency_fails_latency(case) -> None:
     assert failed_kinds(run(work, design, evaluation)) == {"latency"}
 
 
+def test_the_evaluation_states_the_reference_of_its_latencies(case) -> None:
+    _, _, evaluation = case
+    assert evaluation["latency_reference"] == {"uav": pytest.approx(45, rel=1e-11),
+                                               "video": pytest.approx(45, rel=1e-11)}
+
+
+# SDF3's period of 45 can read 45.00005 (six digits); raised by the back end's
+# 1e-5 it gives a reference 1.1e-5 above the exact period. A latency measured
+# against it carries the excess twice (docs/design.md#independent-checker).
+REFERENCE = 45 * (1 + 1.1e-5)
+
+
+def test_a_latency_that_carries_the_reference_twice_passes(case) -> None:
+    work, design, evaluation = case
+    evaluation["latency_reference"]["uav"] = REFERENCE
+    # beyond the six-digit term alone (2e-5 * 45 = 0.0009), within the sum
+    evaluation["latency"]["uav"]["f1"] = 45 + 2 * (REFERENCE - 45) + 0.0005
+    assert run(work, design, evaluation).ok
+
+
+def test_a_latency_beyond_twice_the_reference_fails_latency(case) -> None:
+    work, design, evaluation = case
+    evaluation["latency_reference"]["uav"] = REFERENCE
+    evaluation["latency"]["uav"]["f1"] = 45 + 2 * (REFERENCE - 45) + 2e-5 * 45 + 1e-4
+    r = run(work, design, evaluation)
+    assert failed_kinds(r) == {"latency"}
+    assert [x.subject for x in r.failed()] == ["uav on loss of f1"]
+
+
+def test_a_reference_off_the_nominal_period_fails_latency(case) -> None:
+    work, design, evaluation = case
+    evaluation["latency_reference"]["uav"] = 45.01
+    r = run(work, design, evaluation)
+    assert failed_kinds(r) == {"latency"}
+    assert {x.subject for x in r.failed()} == {f"uav on loss of {u}" for u in ("f1", "f2", "f3")}
+    assert "against the period 45.01" in r.failed()[0].detail
+
+
+def test_without_a_reference_the_largest_allowed_one_counts(case) -> None:
+    # 2 * ((1 + 1e-5)^2 - 1) * 45 + 2e-5 * 45 = 0.0027
+    work, design, evaluation = case
+    del evaluation["latency_reference"]
+    evaluation["latency"]["uav"]["f1"] = 45.0025
+    assert run(work, design, evaluation).ok
+    evaluation["latency"]["uav"]["f1"] = 45.003
+    assert failed_kinds(run(work, design, evaluation)) == {"latency"}
+
+
 def test_a_missed_process_safety_time_fails_latency(case) -> None:
     work, design, _ = case
     path = work / "desConst.xml"

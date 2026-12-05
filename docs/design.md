@@ -644,9 +644,14 @@ the PST for a correct output.
 
   `mu` is the nominal period of the application's group, raised by the back
   end's relative tolerance (SDF3 rejects a reference below the cycle time,
-  and its period carries six digits). With applications that have scenarios
-  of their own, each step is the alternation of the combined scenarios of
-  its health mode ([Applications with scenarios](#applications-with-scenarios)).
+  and its period carries six digits). The evaluation file states this
+  reference per application (`latency_reference`); its excess over the
+  exact period enters the figure once through `mu` and once more through
+  the difference of the two latencies, so the checker allows twice that
+  excess ([Independent checker](#independent-checker)). With applications
+  that have scenarios of their own, each step is the alternation of the
+  combined scenarios of its health mode
+  ([Applications with scenarios](#applications-with-scenarios)).
 - **Iteration of the fault.** The iteration in which the unit fails runs
   with nominal timing: a failed node is fail-silent, and the detector notices
   the missing result by timeout at its WCET. Its output is *kept* if the
@@ -2039,10 +2044,21 @@ loads none.
   | `latency` | each application and fault unit | the exact takeover latency; the process safety time holds; the reported value agrees |
   | `risk` | each application, and the design | the checker's own risk figure (PFH, probabilities of `unsafe` and `safe` at the mission time); the reported figure agrees |
 
-  A reported latency must agree within twice the period's tolerance: the
-  tool measures it against a reference raised by the back end's tolerance,
-  so it carries that error once more. `load_bound` is not recorded for modal
-  designs, because a region of several scenarios has no single load.
+  A reported latency must agree with the exact one within twice the excess
+  of its reference period over the exact nominal period, plus twice the
+  period's tolerance for SDF3's six digits in the two latencies whose
+  difference it is (`latency_tolerance`). The tool measures latencies
+  against SDF3's period raised by the back end's tolerance, and SDF3's
+  period may itself lie up to that tolerance above the exact one: on the
+  UAV case study with a dual 2-of-2 standby pair, a period of 55 read
+  55.00005, the reference was 55.000605 and a latency of 58 was reported
+  as 58.001205, twice the excess, beyond twice the period's tolerance
+  alone. The reference is taken from the evaluation file
+  (`latency_reference`) and must itself lie within the tolerance of both
+  steps, `(1 + 1e-5)^2 − 1` relative, of the exact nominal period, or the
+  record fails; a file without it is allowed the largest such excess.
+  `load_bound` is not recorded for modal designs, because a region of
+  several scenarios has no single load.
 
 - **The risk figure** (`check/risk.py`). When the problem states `<risk>`
   and every fault unit of the design has a failure rate, the checker builds

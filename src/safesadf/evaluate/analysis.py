@@ -84,6 +84,8 @@ class Analysis:
                                   for s, x in sorted(t.exec_time.items())}
         doc["mode_periods"] = {a: t.mode_periods(a) for a in sorted(apps)}
         doc["latency"] = {a: t.latency(a) for a in sorted(apps) if t.latency(a)}
+        doc["latency_reference"] = {a: t.latency_reference(a) for a in sorted(apps)
+                                    if t.latency(a)}
         if self.risk is not None:
             r = self.risk
             doc["risk"] = {"pfh": r.pfh, "mission_time": r.mission_time,

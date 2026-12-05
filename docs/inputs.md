@@ -209,6 +209,7 @@ memory entry and two execution times.
 | `execution_times` | per health scenario, the execution time of every bound node on its core |
 | `mode_periods` | optional, designs with health scenarios: per application, the period of every health mode in which it runs (`nominal`, `takeover_<unit>`, `post_<unit>`) |
 | `latency` | optional, designs with health scenarios: per application, the takeover latency on the loss of every fault unit that it survives with an output |
+| `latency_reference` | optional, with `latency`: per application, the period of the nominal output schedule against which its latencies are measured, the nominal period raised by the back end's tolerance ([design.md](design.md#takeover-latency)); the checker allows a latency twice its excess over the exact period |
 | `risk` | optional, designs with health scenarios whose problem states `<risk>` and failure rates: `pfh`, the design's average frequency of dangerous failure per hour; `mission_time` in hours; `applications`, per application its `pfh` and the probabilities `unsafe` and `safe` at the mission time ([design.md](design.md#risk-figure)) |
 
 `costs` may be left out when the problem has no cost model; the checker
@@ -220,6 +221,7 @@ design with health scenarios (the case study, exact) adds:
 ```json
   "mode_periods": {"uav": {"nominal": 45.0, "post_f1": 45.0, "post_f2": 45.0, "post_f3": 45.0}},
   "latency": {"uav": {"f1": 45.0, "f2": 90.0, "f3": 45.0}},
+  "latency_reference": {"uav": 45.0},
   "risk": {"pfh": 1.02814e-06, "mission_time": 87600.0,
            "applications": {"uav": {"pfh": 5.38953e-07, "unsafe": 0.0472123, "safe": 4.33582e-06},
                             "video": {"pfh": 4.89191e-07, "unsafe": 0.0428531, "safe": 3.44562e-05}}}

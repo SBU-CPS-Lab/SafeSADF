@@ -66,7 +66,8 @@ class EvaluationFile:
     """Figures that the tool reports for a design: ``period`` per
     application, the cost terms, ``memory`` per slot as (used, capacity),
     the execution time of every node per health scenario, and optionally the
-    periods per mode, the latencies and the risk figure."""
+    periods per mode, the latencies, the reference period of each
+    application's latencies and the risk figure."""
     problem: str | None
     period: Mapping[str, float]
     costs: Mapping[str, int] | None
@@ -75,9 +76,11 @@ class EvaluationFile:
     mode_periods: Mapping[str, Mapping[str, float]] | None = None
     latency: Mapping[str, Mapping[str, float]] | None = None
     risk: RiskFigures | None = None
+    latency_reference: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
-        for name in ("period", "costs", "memory", "exec_time", "mode_periods", "latency"):
+        for name in ("period", "costs", "memory", "exec_time", "mode_periods", "latency",
+                     "latency_reference"):
             if getattr(self, name) is not None:
                 object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
 
@@ -192,7 +195,7 @@ def read_design(path: str | Path) -> DesignFile:
 
 def read_evaluation(path: str | Path) -> EvaluationFile:
     doc = _head(_load(path), EVALUATION_FORMAT, ("period", "memory", "execution_times"),
-                ("costs", "mode_periods", "latency", "risk"))
+                ("costs", "mode_periods", "latency", "latency_reference", "risk"))
     if not isinstance(doc["period"], dict):
         raise FileFormatError("period must be an object")
     period = {}
@@ -238,6 +241,12 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
                     raise FileFormatError(f"{key}[{app!r}][{k!r}]: {v!r} is not a number >= 0")
             found[app] = MappingProxyType(dict(per))
         figures[key] = found
+    reference = None
+    if "latency_reference" in doc:
+        if not isinstance(doc["latency_reference"], dict):
+            raise FileFormatError("latency_reference must be an object")
+        reference = {a: _num(f"latency_reference[{a!r}]", v, positive=True)
+                     for a, v in doc["latency_reference"].items()}
     risk = None
     if "risk" in doc:
         r = _obj("risk", doc["risk"], ("pfh", "mission_time", "applications"))
@@ -253,4 +262,4 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
         risk = RiskFigures(_num("risk.pfh", r["pfh"]),
                            _num("risk.mission_time", r["mission_time"], positive=True), apps)
     return EvaluationFile(doc.get("problem"), period, costs, memory, exec_time,
-                          figures["mode_periods"], figures["latency"], risk)
+                          figures["mode_periods"], figures["latency"], risk, reference)
