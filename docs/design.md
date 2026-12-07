@@ -615,11 +615,31 @@ six digits, the checker exactly), so comparisons with SafeDSE round up.
 
 *Implemented* (`evaluate/timing.py`, `latency` of the back ends,
 `check/maxplus.py`). The takeover latency of an application on the loss of a
-fault unit is the **longest interval without a correct output across the
-loss**, the iteration in which the unit fails included, measured against the
-nominal output schedule. It is compared with the application's process
-safety time (PST): a takeover succeeds when the plant never waits longer than
-the PST for a correct output.
+fault unit is a **bound on the lateness of the first correct output after
+the loss**, measured from the instant at which the last output before the
+loss is due in the nominal output schedule; the iteration in which the unit
+fails is included. It is compared with the application's process safety time
+(PST): a takeover succeeds when this figure is within the PST.
+
+The figure is not the observed interval between those two outputs. It bounds
+that interval when three conditions hold: the execution is self-timed (every
+actor, the sources included, starts as soon as its inputs and its core are
+free), every execution takes its WCET, and the last output before the loss
+completes at its due instant. Self-timed execution at the WCETs keeps every
+output at or before its bound, so the first correct output after the loss
+is never later than the figure says. But it does not give the third
+condition, because an output can also come *before* its due instant. When
+the output's own cycle is faster than `mu`, the outputs run ahead of the
+nominal schedule while a slower core of the group falls behind, and a
+takeover onto that core then gives an observed interval that grows with the
+number of iterations before the loss. For example, take an output actor of
+time 1 on one core, and another application's actor of time 10 plus a cold
+standby on a second core (illustrative times). The figure is 20, but an
+exact max-plus execution gives an observed interval of 29 after 2 nominal
+iterations and 911 after 100. Alternation over application scenarios also lets outputs
+run ahead (in `data/case_study` the observed intervals still stay within the
+figures). Execution times below the WCETs, or sources released at fixed
+instants, can likewise make the observed interval longer than the figure.
 
 - **Output.** The output of an application in an iteration is complete when
   its last sink firing completes. A sink is an actor without a channel to
@@ -638,7 +658,7 @@ the PST for a correct output.
   follows any number of nominal iterations. If the last output before the
   loss is the (k-1)-th, it is due at `(k-1)·mu + lat(nominal^ω)`, and the
   first correct one after it, the k-th, comes at `k·mu + lat(nominal*, F)` at
-  the latest. The interval is
+  the latest. The figure is the difference of the two instants:
 
       mu + lat(nominal*, [lost,] [takeover_u,] post_u, end^ω) − lat(nominal^ω)
 
@@ -671,13 +691,26 @@ the PST for a correct output.
   ([Per-mode timing](#per-mode-timing)); without the cut, a post-fault mode
   slower than `mu` would make the latency undefined.
 - **Which applications.** Every application that runs after the loss and has
-  a sink firing there gets a figure, also when the lost unit holds none of
-  its actors: a takeover on a shared core delays the other applications of
-  the group. An application that stops, or has no sink firing after the loss
-  (a dropped sink), gets none: its service ends and its loss reaction is a
+  a sink firing there, in at least one scenario of the post-fault mode, gets
+  a figure, also when the lost unit holds none of its actors: a takeover on
+  a shared core delays the other applications of the group. An application
+  that stops, or has no sink firing in any scenario after the loss (a
+  dropped sink), gets none: its service ends and its loss reaction is a
   question of risk ([Risk figure](#risk-figure)), not of timing. The
   sequences do not depend on the fault hypothesis, which only adds
   sequences that recover.
+- **A dropped sink in some application scenarios.** With application
+  scenarios, a loss can drop the only output of one application scenario
+  while another keeps one. In `data/case_study`, the loss of card 2 drops
+  Shar, the only output of `uav` in `lo`, while in `hi` the voter of Stab
+  remains. The application still gets a figure, because the alternation over
+  the post-fault step takes the scenario with an output. A post-fault
+  iteration without an output adds none for the analysis to count. That
+  figure bounds nothing. If the application stays in the scenario without an
+  output, no correct output follows the loss at all, and an output that
+  follows a first post-fault iteration without one lies beyond the cut. The
+  figure is still reported and compared with the PST like any other;
+  neither the evaluator nor the checker marks the case.
 - **Process safety time.** `process_safety_time` on `<constraint>`, per
   application ([inputs.md](inputs.md#fault-units-loss-reactions-and-per-mode-bounds)),
   since the latency is measured at the application's output. A latency above
@@ -1328,9 +1361,9 @@ scenarios is checked against its composition, and then analysed:
   process safety time ([Takeover latency](#takeover-latency)), not on the
   period.
 - **Takeover latency.** For every application of the group that runs after
-  the loss of a unit, the longest interval without a correct output
-  ([Takeover latency](#takeover-latency)), as `ModeTiming.latencies`, and
-  the violation `latency` where it exceeds the process safety time.
+  the loss of a unit, the bound on the lateness of the first correct output
+  after the loss ([Takeover latency](#takeover-latency)), as
+  `ModeTiming.latencies`, and the violation `latency` where it exceeds the process safety time.
   `mode_timing(..., latency=False)` leaves it out.
 
 `operational` shares the nominal bound because the outcome claims full

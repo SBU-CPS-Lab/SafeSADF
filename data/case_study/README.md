@@ -132,11 +132,17 @@ gives the same within its six digits.
   `post_f1` and `post_f3` are `operational`, and `post_f2` is `degraded`
   because Log and Shar are dropped with card 2. The loss of the input/output
   card (`f0`, Nav and both voters) stops it.
-- Takeover latency: 45 ms on the loss of card 1 or 3, and 90 ms on the loss
-  of card 2. There the iteration of the fault loses its output, because the
-  output of `uav` in `lo` is Shar, the sink of the graph, which is dropped
-  (in `hi` it is the voter of Stab). All three are within the process safety
-  time of 100 ms.
+- Takeover latency: 45 ms on the loss of card 1 or 3, within the process
+  safety time of 100 ms. On the loss of card 2, the report gives 90 ms, but
+  that figure is no bound. Log and Shar are on card 2 and are dropped,
+  because their loss is tolerated (`drop`). The output of `uav` in `lo` is
+  Shar, the sink of the graph, so after the loss `uav` has no output in
+  `lo`; in `hi` its output is the voter of Stab, which remains. The 90 ms is
+  the case in which the first iteration after the loss is in `hi`: the
+  iteration of the fault loses its output (a dropped actor never keeps it),
+  so the output comes one period late. If `uav` stays in `lo`, no correct
+  output follows the loss at all
+  ([design.md](../../docs/design.md#takeover-latency)).
 - Cost 6284, of which promotion to SIL 3 is 1659; memory is not used (no
   state sizes in the paper); PFH 1.03e-06 per hour over 10 years. The PFH
   rests on the illustrative rates above.

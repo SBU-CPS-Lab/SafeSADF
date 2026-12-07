@@ -408,7 +408,7 @@ Files without them read as before and get the defaults. The reasons are in
 | `<default>`, `<actor>` | `loss` | the reaction of an actor to a loss that its pattern has no reaction for: `fail_safe` (its application stops) or `drop` (the actor stops, its consumers run on a default value) ([design.md](design.md#loss-reactions)) | `fail_safe` |
 | `<constraint>` | `degraded_period` | the period bound of the application in a degraded mode; `-1` unconstrained | `period` |
 | `<constraint>` | `fail_safe_period` | the period bound in a fail-safe mode (a pattern's fail-safe reaction, for example the doer/checker's); `-1` unconstrained | `period` |
-| `<constraint>` | `process_safety_time` | the bound on the takeover latency of the application: the longest interval without a correct output across the loss of any fault unit ([design.md](design.md#takeover-latency)); `-1` unconstrained. An application with one must have a sink actor | none |
+| `<constraint>` | `process_safety_time` | the bound on the takeover latency of the application: the lateness of the first correct output after the loss of any fault unit, from the due instant of the last output before it ([design.md](design.md#takeover-latency)); `-1` unconstrained. An application with one must have a sink actor | none |
 
 An `<actor>` names `sil`, `loss` or both, and an actor appears at most once.
 As for the SIL, `application.actor` takes precedence over `actor`, and both
