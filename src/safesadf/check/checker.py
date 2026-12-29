@@ -1060,7 +1060,7 @@ class _Run:
         for g in groups:
             subject = "+".join(g.apps)
             try:
-                period = maxplus.guaranteed_period(g.model)
+                period = maxplus.guaranteed_period(g.exact)
             except maxplus.Deadlock as e:
                 self.add("period", False, subject, f"the exact analysis finds a deadlock: {e}",
                          computed=False, applications=g.apps)
@@ -1083,7 +1083,7 @@ class _Run:
                 names = [c.name for c in comp.in_mode(h) if c.name in present]
                 if not names:
                     continue
-                value = composition.mode_period(g.model, names)
+                value = composition.mode_period(g, names)
                 kind = comp.in_mode(h)[0].kind
                 bad, bounds = [], {}
                 for a in g.apps:

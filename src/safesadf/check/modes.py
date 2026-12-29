@@ -12,8 +12,9 @@ independent formulation exists, it is used:
 * Groups of applications are the weakly connected components of the union
   of the binding-aware graphs of every scenario, not the applications that
   share a core slot.
-* The period of a health mode is the largest guaranteed period over every
-  start state of its region, not over a covering of the region.
+* The period of a health mode is the maximum cycle mean over its whole
+  region, any state of which may start, not the largest result of models
+  that cover the region from one start state each.
 * Every figure is exact (:mod:`.maxplus`).
 
 Only the single-fault hypothesis is checked.
@@ -293,11 +294,26 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
 class Group:
     """Applications whose copies are connected through data or static
     orders in some scenario, and their exact model (plain data of
-    :mod:`.maxplus`) with its live states."""
+    :mod:`.maxplus`) with its live states. ``exact`` is the same model read
+    once, so that every figure of the group uses the same matrices, and
+    ``observed`` keeps what the latencies of an application share."""
     apps: list[str]
     copies: set[str]
     model: dict
     load: dict[str, dict[int, int]]
+    exact: maxplus.Model
+    observed: dict[str, Observed] = field(default_factory=dict)
+
+
+@dataclass
+class Observed:
+    """The model of a group with the outputs of one application observed, and
+    the figures that do not depend on the lost unit: the reference period
+    and the latency without a fault."""
+    exact: maxplus.Model
+    lost: list[str]                     # the nominal scenarios without output
+    reference: Fraction
+    at_nominal: Fraction
 
 
 def groups(problem: Problem, comp: Composition, orders: Mapping[str, Mapping[int, Sequence[str]]],
@@ -375,7 +391,7 @@ def groups(problem: Problem, comp: Composition, orders: Mapping[str, Mapping[int
                                    f"in {comp.initial!r}")
         model = {"scenarios": {q: scen[q] for q in states}, "states": states,
                  "initial": comp.initial}
-        out.append(Group(apps, copies, model, load))
+        out.append(Group(apps, copies, model, load, maxplus.Model(model)))
     return out
 
 
@@ -388,43 +404,55 @@ def _live(present: set[str], transitions: Mapping[str, Sequence[str]]) -> set[st
         live -= dead
 
 
-def _restricted(model: dict, names: Sequence[str], complete: bool = False) -> list[dict]:
-    """The models of a region, one per start state."""
-    trans = {q: (list(names) if complete else
-                 [d for d in model["states"][q]["next"] if d in names]) for q in names}
-    live = _live(set(names), trans)
-    return [{"scenarios": {q: model["scenarios"][q] for q in live},
-             "states": {q: {"scenario": q, "next": [d for d in trans[q] if d in live]}
-                        for q in live},
-             "initial": start} for start in sorted(live)]
-
-
-def isolated(model: dict, scenario: str) -> Fraction:
-    one = {"scenarios": {scenario: model["scenarios"][scenario]},
-           "states": {scenario: {"scenario": scenario, "next": [scenario]}},
-           "initial": scenario}
-    return maxplus.period(one, scenario)
-
-
-def mode_period(model: dict, names: Sequence[str]) -> Fraction:
+def mode_period(group: Group, names: Sequence[str]) -> Fraction:
     """The period of a health mode whose scenarios in the group are
-    ``names``: a single scenario's own period; else the worst guaranteed
-    period over every start state of the region; for a region without an
-    infinite sequence (a takeover), the largest period of its scenarios."""
+    ``names``: a single scenario's own period; else the worst long-run period
+    over every infinite sequence within the region, from any of its states;
+    for a region without an infinite sequence (a takeover), the largest
+    period of its scenarios."""
     if len(names) == 1:
-        return isolated(model, names[0])
-    regions = _restricted(model, names)
-    if not regions:
-        return max(isolated(model, n) for n in names)
-    return max(maxplus.guaranteed_period(r) for r in regions)
+        return maxplus.period(group.exact, names[0])
+    trans = {q: [d for d in group.model["states"][q]["next"] if d in names] for q in names}
+    live = _live(set(names), trans)
+    if not live:
+        return max(maxplus.period(group.exact, n) for n in names)
+    return maxplus.region_period(group.exact, {q: [d for d in trans[q] if d in live]
+                                               for q in names if q in live})
 
 
-def reference(model: dict, nominal: Sequence[str]) -> Fraction:
+def reference(group: Group, nominal: Sequence[str]) -> Fraction:
     """The reference period of the latency: the nominal scenarios of the
     group in any order."""
     if len(nominal) == 1:
-        return isolated(model, nominal[0])
-    return max(maxplus.guaranteed_period(r) for r in _restricted(model, nominal, complete=True))
+        return maxplus.period(group.exact, nominal[0])
+    return maxplus.region_period(group.exact, {q: nominal for q in nominal})
+
+
+def _observe(group: Group, app: str, outs: Mapping[str, Sequence[str]],
+             nominal: Sequence[str]) -> Observed:
+    """The group's model with a zero-time actor that collects the outputs
+    ``outs`` of ``app`` per scenario, the nominal scenarios without it (the
+    outputs that a fault makes wrong), and a final scenario that takes no
+    time."""
+    model = group.model
+    scen: dict[str, dict] = {}
+    for q, s in model["scenarios"].items():
+        fired = outs.get(q, [])
+        scen[q] = {"actors": {**s["actors"], **({OUT: 0} if fired else {})},
+                   "channels": s["channels"] + [{"src": c, "dst": OUT} for c in fired]}
+    lost = []
+    for q in nominal:
+        lq = "lost" + q[len(NOMINAL):]
+        scen[lq] = model["scenarios"][q]
+        lost.append(lq)
+    first = model["scenarios"][nominal[0]]
+    scen[END] = {"actors": {a: 0 for a in first["actors"]}, "channels": first["channels"]}
+    every = list(scen)
+    exact = maxplus.Model({"scenarios": scen, "initial": nominal[0],
+                           "states": {q: {"scenario": q, "next": every} for q in every}})
+    mu = reference(group, nominal)
+    return Observed(exact, lost, mu, maxplus.latency(
+        exact, {"repeat": None, "then": [], "forever": nominal}, mu, OUT))
 
 
 def latency(comp: Composition, group: Group, app: str, unit: str
@@ -448,25 +476,13 @@ def latency(comp: Composition, group: Group, app: str, unit: str
     if not any(outs.get(q) for q in post):
         return None
     nominal = names(NOMINAL)
-    mu = reference(model, nominal)
+    if app not in group.observed:
+        group.observed[app] = _observe(group, app, outs, nominal)
+    seen = group.observed[app]
+    mu, at_nominal = seen.reference, seen.at_nominal
     lost = app in comp.in_mode(f"{POST}_{unit}")[0].lost
-    scen: dict[str, dict] = {}
-    for q, s in model["scenarios"].items():
-        fired = outs.get(q, [])
-        scen[q] = {"actors": {**s["actors"], **({OUT: 0} if fired else {})},
-                   "channels": s["channels"] + [{"src": c, "dst": OUT} for c in fired]}
-    lost_names = []
-    for q in nominal:
-        lq = "lost" + q[len(NOMINAL):]
-        scen[lq] = model["scenarios"][q]
-        lost_names.append(lq)
-    first = model["scenarios"][nominal[0]]
-    scen[END] = {"actors": {a: 0 for a in first["actors"]}, "channels": first["channels"]}
-    every = list(scen)
-    plain = {"scenarios": scen, "states": {q: {"scenario": q, "next": every} for q in every},
-             "initial": nominal[0]}
-    then = ([lost_names] if lost else []) + \
+    then = ([seen.lost] if lost else []) + \
         ([names(f"{TAKEOVER}_{unit}")] if names(f"{TAKEOVER}_{unit}") else []) + [post]
-    at_nominal = maxplus.latency(plain, {"repeat": None, "then": [], "forever": nominal}, mu, OUT)
-    at_fault = maxplus.latency(plain, {"repeat": nominal, "then": then, "forever": END}, mu, OUT)
+    at_fault = maxplus.latency(seen.exact, {"repeat": nominal, "then": then, "forever": END},
+                               mu, OUT)
     return mu + at_fault - at_nominal, mu, at_nominal, at_fault, lost

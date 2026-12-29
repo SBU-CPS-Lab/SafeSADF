@@ -75,7 +75,7 @@ here but not written.
 | `search/problem.py` | `Worker` (decode and evaluate one genome), `SearchProblem` (the pymoo problem: per-run cache by design digest, process pool) | done |
 | `search/exhaustive.py` | every design of a tiny problem, its exact front and result files | done |
 | `search/run.py` | seeded NSGA-II runs: reported front, re-evaluation and checker of every reported design, result files | done |
-| `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, per-scenario period, deadlock, latency of a scenario sequence against a reference period; plain-data input | done |
+| `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, period of a region, per-scenario period, deadlock, latency of a scenario sequence against a reference period; plain-data input | done |
 | `check/inputs.py`, `check/files.py` | the checker's own readers of the problem file and every input format (templates with modes, fault units, loss reactions, per-mode bounds, FSM-SADF applications), of the design file and of the evaluation file | done |
 | `check/structure.py` | the checker's own admissibility, slot layout, direct application of the chosen patterns, repetition vector and unfolding | done |
 | `check/modes.py` | the checker's own composition of health scenarios (single fault) and exact timing: groups, period per health mode, takeover latency | done |
@@ -223,7 +223,10 @@ SCENARIO = "nominal"                                   # the health scenario of 
 
 # check/maxplus.py (plain-data input, imports nothing from safesadf; exact Fractions)
 scenario_matrix(scenario) -> {final_token: {initial_token: delay}}
+Model(data)                     # the plain data read once, each scenario executed once;
+                                # every `model` below is plain data or a Model
 period(model, scenario), guaranteed_period(model), throughput(model) -> Fraction
+region_period(model, {state: (next state, ...)}) -> Fraction   # any of these states may start
 max_cycle_mean(succ) -> Fraction | None
 latency(model, {"repeat", "then", "forever"}, period: int | Fraction, output) -> Fraction
 # raises InvalidModel, Deadlock, Unbounded, Undefined (latency: reference below a cycle time)
@@ -239,8 +242,8 @@ python -m safesadf.check --problem P --design D [--evaluation E] [--json-report 
 # check/modes.py: the checker's composition (single fault) and exact timing
 compose(problem, patterns, choice: {app: {actor: (pattern, variant)}}, binding)
     -> Composition(scenarios: {name: Combined}, transitions, initial, units, actives, outputs)
-groups(problem, composition, orders, times) -> [Group(apps, copies, model, load)]
-mode_period(model, scenarios), reference(model, nominal) -> Fraction
+groups(problem, composition, orders, times) -> [Group(apps, copies, model, load, exact, observed)]
+mode_period(group, scenarios), reference(group, nominal) -> Fraction
 latency(composition, group, app, unit) -> (value, mu, nominal, fault, lost) | None
 Composition.roles: {(app, node): (actor, pattern | None, role)}, .node_of: {app.copy: (app, node)}
 # check/risk.py: the checker's risk figure (docs/design.md#independent-checker)

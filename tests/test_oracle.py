@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import math
+import random
 from fractions import Fraction
 from pathlib import Path
 
@@ -124,6 +125,15 @@ def test_deadlock_is_raised():
         mp.throughput(_single(s))
 
 
+def test_a_deadlock_names_the_actors_that_wait():
+    # z runs, x and y wait for each other, and w waits for y
+    s = {"actors": {"w": 1, "x": 1, "y": 1, "z": 1},
+         "channels": [{"src": "x", "dst": "y"}, {"src": "y", "dst": "x"},
+                      {"src": "y", "dst": "w"}, {"src": "z", "dst": "z", "tokens": ["t"]}]}
+    with pytest.raises(mp.Deadlock, match=r"\['w', 'x', 'y'\] cannot complete"):
+        mp.scenario_matrix(s)
+
+
 def test_unbounded_throughput_is_raised():
     s = {"actors": {"x": 1, "y": 1}, "channels": [{"src": "x", "dst": "y"}]}
     assert mp.guaranteed_period(_single(s)) == 0
@@ -155,6 +165,79 @@ def test_unbounded_throughput_is_raised():
 def test_malformed_models_are_rejected(model, message):
     with pytest.raises(mp.InvalidModel, match=message):
         mp.guaranteed_period(model)
+
+
+# --------------------------------------------------------------------------
+# Regions, and one execution per scenario
+# --------------------------------------------------------------------------
+def test_a_region_counts_every_start_state():
+    # two loops that never meet: the slow one counts although no path leads
+    # to it from the initial state
+    scenarios = {"fast": _loop(1), "slow": _loop(4)}
+    states = {"f": {"scenario": "fast", "next": ["f"]}, "s": {"scenario": "slow", "next": ["s"]}}
+    model = _model(scenarios, states, "f")
+    assert mp.guaranteed_period(model) == 1
+    assert mp.region_period(model, {"f": ["f"], "s": ["s"]}) == 4
+    assert mp.region_period(model, {"f": ["f"]}) == 1
+    # transitions of its own: alternating gives 5/2, a chain without a cycle 0
+    assert mp.region_period(model, {"f": ["s"], "s": ["f"]}) == Fraction(5, 2)
+    assert mp.region_period(model, {"f": ["s"], "s": []}) == 0
+
+
+def test_a_region_equals_the_worst_of_its_start_states():
+    """The definition: one model per start state, the largest result counts."""
+    apart = 0
+    for seed in SEEDS_THREE:
+        plain = to_plain(random_instance(seed, scenarios=3))
+        rng = random.Random(seed)
+        names = list(plain["states"])
+        following = {q: rng.sample(names, rng.choice((1, 1, 2))) for q in names}
+        states = {q: {"scenario": plain["states"][q]["scenario"], "next": following[q]}
+                  for q in names}
+        each = [mp.guaranteed_period(_model(plain["scenarios"], states, q)) for q in names]
+        assert mp.region_period(plain, following) == max(each), seed
+        apart += len(set(each)) > 1
+    assert apart >= 20                  # the start state matters in these regions
+
+
+@pytest.mark.parametrize("region, message", [
+    ({"q": ["r"]}, "not a state of the model"),
+    ({"q": ["q", "p"]}, "not a state of the region"),
+    ({"q": ["p"], "p": ["q"]}, "different tokens"),
+], ids=["unknown state", "leaves the region", "token sets differ"])
+def test_malformed_regions_are_rejected(region, message):
+    model = _model({"a": _loop(1), "b": {"actors": {"x": 1}}},
+                   {"q": {"scenario": "a", "next": ["q"]}, "p": {"scenario": "b", "next": ["p"]}},
+                   "q")
+    with pytest.raises(mp.InvalidModel, match=message):
+        mp.region_period(model, region)
+
+
+@pytest.mark.parametrize("seed", SEEDS_UNBOUND)
+def test_the_order_of_the_actors_does_not_matter(seed):
+    rng = random.Random(seed)
+    for model in unbound_models(seed):
+        for s in to_plain(model)["scenarios"].values():
+            actors, channels = list(s["actors"].items()), list(s["channels"])
+            want = mp.scenario_matrix(s)
+            for _ in range(3):
+                rng.shuffle(actors)
+                rng.shuffle(channels)
+                assert mp.scenario_matrix({"actors": dict(actors), "channels": channels}) == want
+
+
+def test_a_model_read_once_executes_each_scenario_once(monkeypatch):
+    plain = to_plain(cold_standby(UNRESTRICTED, "cold"))
+    want = (mp.guaranteed_period(plain), {s: mp.period(plain, s) for s in plain["scenarios"]})
+    executed: list[str] = []
+    iteration = mp._iteration
+    monkeypatch.setattr(mp, "_iteration", lambda name, *rest: executed.append(name)
+                        or iteration(name, *rest))
+    model = mp.Model(plain)
+    for _ in range(2):
+        assert (mp.guaranteed_period(model),
+                {s: mp.period(model, s) for s in plain["scenarios"]}) == want
+    assert sorted(executed) == sorted(plain["scenarios"])
 
 
 def test_oracle_imports_nothing_from_safesadf():

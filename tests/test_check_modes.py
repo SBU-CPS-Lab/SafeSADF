@@ -12,6 +12,8 @@
 - On random designs of two applications that share cards, with random fault
   units and loss reactions, the checker's composition, exact periods per mode
   and latencies equal those of the tool, and so do the violations.
+- One check executes each scenario of a group once, and once more per
+  application for its latencies.
 - ``safesadf analyse`` reports the case study and its check.
 
 All execution times of ``data/modes`` and ``data/library`` are illustrative;
@@ -23,12 +25,14 @@ import json
 import math
 import random
 import shutil
+from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
 from randdesigns import ExactBackend
+from safesadf.check import maxplus
 from safesadf.check.checker import check
 from safesadf.cli import main
 from safesadf.design import Design
@@ -131,6 +135,24 @@ def test_the_case_study_passes(tmp_path: Path) -> None:
                         "post_f2": "degraded", "post_f3": "operational"}
     scenarios = r.records_of("scenarios")[0].data["composed"]
     assert len(scenarios) == 10 and "post_f0__hi" in scenarios
+
+
+def test_a_check_executes_each_scenario_once(monkeypatch) -> None:
+    executed: list[tuple] = []
+    iteration = maxplus._iteration
+
+    def counted(name, actors, channels, output=None):
+        observed = frozenset(c.src for c in channels if c.dst == output)
+        executed.append((name, frozenset(actors), output, observed))
+        return iteration(name, actors, channels, output)
+
+    monkeypatch.setattr(maxplus, "_iteration", counted)
+    for _ in range(2):                  # nothing is kept for the next check
+        executed.clear()
+        assert check(CASE / "case_study.yaml", CASE / "uav.design.json").ok
+        assert {x[0] for x in executed} >= {"nominal__hi", "post_f3__lo"}
+        # the closing scenario has no output, so it is the same for both applications
+        assert {x[0]: n for x, n in Counter(executed).items() if n > 1} == {"end": 2}
 
 
 @pytest.mark.sdf3

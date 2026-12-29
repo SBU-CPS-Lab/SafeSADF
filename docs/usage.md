@@ -180,6 +180,10 @@ maxplus.throughput(model)                          # Fraction(2, 3)
 maxplus.period(model, "s")                         # Fraction(3, 2)
 ```
 
+To compute several figures of one model, read it once with
+`maxplus.Model(model)` and pass that instead: each scenario is then executed
+once.
+
 ### Designs
 
 A `Design` holds the decisions of a mapped design: pattern and variant per

@@ -46,6 +46,10 @@ Semantics (the same as SDF3's max-plus automaton):
 The maximum cycle mean is computed by Karp's algorithm on each strongly
 connected component, in exact arithmetic.
 
+Every function that takes a model accepts plain data or a :class:`Model`, the
+same data read once. A :class:`Model` executes each scenario once, however
+many figures are computed from it.
+
 Latency (:func:`latency`, docs/design.md#takeover-latency), with SDF3's
 semantics for ``--algo latency-regex``: the firings of one output actor are
 numbered from 0 over a scenario sequence; with every initial token available
@@ -64,7 +68,7 @@ weight, that is, for a single scenario, when its period is at most ``n * mu``.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from fractions import Fraction
 from math import gcd, lcm
 
@@ -181,15 +185,16 @@ def _repetition_vector(scenario: str, actors: Mapping[str, Value],
                        channels: list[_Channel]) -> dict[str, int]:
     """Smallest positive solution of the balance equations, per connected
     component."""
-    adjacent: dict[str, list[tuple[str, Fraction]]] = {a: [] for a in actors}
+    adjacent: dict[str, list[tuple[str, Value]]] = {a: [] for a in actors}
     for c in channels:
-        adjacent[c.src].append((c.dst, Fraction(c.prod, c.cons)))
-        adjacent[c.dst].append((c.src, Fraction(c.cons, c.prod)))
+        same = c.prod == c.cons
+        adjacent[c.src].append((c.dst, 1 if same else Fraction(c.prod, c.cons)))
+        adjacent[c.dst].append((c.src, 1 if same else Fraction(c.cons, c.prod)))
     result: dict[str, int] = {}
     for root in actors:
         if root in result:
             continue
-        ratio = {root: Fraction(1)}
+        ratio: dict[str, Value] = {root: 1}
         stack = [root]
         while stack:
             u = stack.pop()
@@ -216,14 +221,15 @@ def _max(a: Vector, b: Vector) -> Vector:
     return out
 
 
-def _matrix(name: str, actors: Mapping[str, Value], channels: list[_Channel]) -> Matrix:
-    return _iteration(name, actors, channels)[0]
-
-
 def _iteration(name: str, actors: Mapping[str, Value], channels: list[_Channel],
                output: str | None = None) -> tuple[Matrix, list[Vector]]:
     """The scenario's matrix, and the completion vector of every firing of
-    ``output`` in firing order."""
+    ``output`` in firing order.
+
+    The order in which different actors fire does not matter (dataflow is
+    determinate). An actor can only become able to fire when a token arrives,
+    so after a firing only the consumers of its tokens are tried again.
+    """
     q = _repetition_vector(name, actors, channels)
     # named tokens at their own time, free tokens at minus infinity (no entry)
     queues: list[deque[Vector]] = [deque([*({t: 0} for t in c.tokens), *({} for _ in
@@ -240,25 +246,25 @@ def _iteration(name: str, actors: Mapping[str, Value], channels: list[_Channel],
 
     outputs: list[Vector] = []
     remaining = dict(q)
-    while any(remaining.values()):
-        fired = False
-        for a in actors:
-            while remaining[a] and enabled(a):
-                start: Vector = {}
-                for i, n in inputs[a]:
-                    for _ in range(n):
-                        start = _max(start, queues[i].popleft())
-                end = {k: v + actors[a] for k, v in start.items()}
-                if a == output:
-                    outputs.append(end)
-                for i, n in produce[a]:
-                    queues[i].extend(end for _ in range(n))
-                remaining[a] -= 1
-                fired = True
-        if not fired:
-            waiting = sorted(a for a, n in remaining.items() if n)
-            raise Deadlock(f"scenario {name!r} deadlocks: {waiting} cannot complete "
-                           f"their firings of the iteration")
+    to_try = deque(actors)
+    while to_try:
+        a = to_try.popleft()
+        while remaining[a] and enabled(a):
+            start: Vector = {}
+            for i, n in inputs[a]:
+                for _ in range(n):
+                    start = _max(start, queues[i].popleft())
+            end = {k: v + actors[a] for k, v in start.items()}
+            if a == output:
+                outputs.append(end)
+            for i, n in produce[a]:
+                queues[i].extend(end for _ in range(n))
+                to_try.append(channels[i].dst)
+            remaining[a] -= 1
+    waiting = sorted(a for a, n in remaining.items() if n)
+    if waiting:
+        raise Deadlock(f"scenario {name!r} deadlocks: {waiting} cannot complete "
+                       f"their firings of the iteration")
 
     matrix: Matrix = {}
     for c, queue in zip(channels, queues):
@@ -279,7 +285,7 @@ def scenario_matrix(scenario: Mapping, name: str = "scenario") -> Matrix:
     iteration cannot complete.
     """
     actors, channels = _read_scenario(name, scenario)
-    return _matrix(name, actors, channels)
+    return _iteration(name, actors, channels)[0]
 
 
 # --------------------------------------------------------------------------
@@ -402,7 +408,11 @@ def _matrix_graph(matrix: Matrix) -> dict[str, list[tuple[str, Value]]]:
 # --------------------------------------------------------------------------
 # Models
 # --------------------------------------------------------------------------
-class _Model:
+class Model:
+    """A model read from plain data (the module docstring has the form). It
+    keeps the matrix of every scenario executed so far; the data must not
+    change afterwards."""
+
     def __init__(self, data: object) -> None:
         _keys("model", data, _MODEL_KEYS, _MODEL_KEYS)
         assert isinstance(data, Mapping)
@@ -440,50 +450,88 @@ class _Model:
                 if d not in seen:
                     seen.add(d)
                     self.reachable.append(d)
-        for q in self.reachable:
-            here = _token_set(self.scenarios[self.states[q][0]][1])
-            for d in self.states[q][1]:
-                there = _token_set(self.scenarios[self.states[d][0]][1])
+        self.tokens = {s: _token_set(channels) for s, (_, channels) in self.scenarios.items()}
+        self._iterations: dict[tuple[str, str | None], tuple[Matrix, list[Vector]]] = {}
+        self.check_tokens({q: self.states[q][1] for q in self.reachable})
+
+    def check_tokens(self, transitions: Mapping[str, Sequence[str]]) -> None:
+        """Scenarios that follow each other must hold the same tokens."""
+        for q, succ in transitions.items():
+            here = self.tokens[self.states[q][0]]
+            for d in succ:
+                there = self.tokens[self.states[d][0]]
                 if here != there:
                     raise InvalidModel(f"transition {q!r} -> {d!r}: the scenarios hold "
                                        f"different tokens ({sorted(here ^ there)} in only "
                                        f"one of them)")
-        self._matrices: dict[str, Matrix] = {}
+
+    def iteration(self, scenario: str, output: str | None = None
+                  ) -> tuple[Matrix, list[Vector]]:
+        """The scenario's matrix and the completion vectors of the firings of
+        ``output``; each is computed once."""
+        key = (scenario, output)
+        if key not in self._iterations:
+            actors, channels = self.scenarios[scenario]
+            self._iterations[key] = _iteration(scenario, actors, channels, output)
+        return self._iterations[key]
 
     def matrix(self, scenario: str) -> Matrix:
-        if scenario not in self._matrices:
-            actors, channels = self.scenarios[scenario]
-            self._matrices[scenario] = _matrix(scenario, actors, channels)
-        return self._matrices[scenario]
+        return self.iteration(scenario)[0]
 
 
-def period(model: Mapping, scenario: str) -> Fraction:
+def _model(model: Mapping | Model) -> Model:
+    return model if isinstance(model, Model) else Model(model)
+
+
+def period(model: Mapping | Model, scenario: str) -> Fraction:
     """Time per iteration when ``scenario`` repeats on its own: the max-plus
     eigenvalue of its matrix (0 when no token depends on itself).
 
     Raises :class:`Deadlock` when the scenario deadlocks.
     """
-    m = _Model(model)
+    m = _model(model)
     if scenario not in m.scenarios:
         raise InvalidModel(f"model has no scenario {scenario!r}")
     mean = max_cycle_mean(_matrix_graph(m.matrix(scenario)))
     return Fraction(0) if mean is None else Fraction(mean)
 
 
-def guaranteed_period(model: Mapping) -> Fraction:
+def guaranteed_period(model: Mapping | Model) -> Fraction:
     """Worst long-run time per iteration over every scenario sequence the FSM
     allows from its initial state: the maximum cycle mean of the max-plus
     automaton (0 when it has no cycle).
 
     Raises :class:`Deadlock` when the scenario of a reachable state deadlocks.
     """
-    m = _Model(model)
+    m = _model(model)
+    return region_period(m, {q: m.states[q][1] for q in m.reachable})
+
+
+def region_period(model: Mapping | Model, transitions: Mapping[str, Sequence[str]]) -> Fraction:
+    """Worst long-run time per iteration over every scenario sequence that
+    follows ``transitions`` (state -> next states, all of them among the keys)
+    from any of its states: the maximum cycle mean of the max-plus automaton
+    of these states (0 when it has no cycle). The transitions need not be
+    those of the model's state machine.
+
+    A cycle can be reached from each of its own states, so this is also the
+    largest guaranteed period over the start states taken one by one.
+
+    Raises :class:`Deadlock` when the scenario of a state that a transition
+    enters deadlocks.
+    """
+    m = _model(model)
+    for q, following in transitions.items():
+        for d in (q, *following):
+            if d not in m.states or d not in transitions:
+                raise InvalidModel(f"region: {d!r} is not a state of the "
+                                   f"{'region' if d in m.states else 'model'}")
+    m.check_tokens(transitions)
     succ: dict[tuple[str, str], list[tuple[tuple[str, str], Value]]] = {}
-    for q1 in m.reachable:
-        tokens = _token_set(m.scenarios[m.states[q1][0]][1])
-        for c in tokens:
+    for q1, following in transitions.items():
+        for c in m.tokens[m.states[q1][0]]:
             succ.setdefault((q1, c), [])
-        for q2 in m.states[q1][1]:
+        for q2 in following:
             for r, row in m.matrix(m.states[q2][0]).items():
                 for c, w in row.items():
                     succ[(q1, c)].append(((q2, r), w))
@@ -491,7 +539,7 @@ def guaranteed_period(model: Mapping) -> Fraction:
     return Fraction(0) if mean is None else Fraction(mean)
 
 
-def throughput(model: Mapping) -> Fraction:
+def throughput(model: Mapping | Model) -> Fraction:
     """Guaranteed throughput in iterations per time unit: the inverse of
     :func:`guaranteed_period`.
 
@@ -549,7 +597,7 @@ def _group(where: str, value: object) -> tuple[str, ...]:
                        f"scenarios, got {value!r}")
 
 
-def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fraction:
+def latency(model: Mapping | Model, sequence: Mapping, period: Value, output: str) -> Fraction:
     """Latency of the firings of ``output`` over the scenario sequences
     ``repeat* then forever^omega`` relative to a periodic reference of
     ``period``, with every initial token at time 0 (the module docstring has
@@ -564,7 +612,7 @@ def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fr
     sequence deadlocks, and :class:`InvalidModel` when no output firing
     depends on an initial token.
     """
-    m = _Model(model)
+    m = _model(model)
     _keys("sequence", sequence, _SEQUENCE_KEYS, _SEQUENCE_KEYS)
     if (not isinstance(period, (int, Fraction)) or isinstance(period, bool)
             or period <= 0):
@@ -587,19 +635,14 @@ def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fr
     for ga, gb in zip(steps, steps[1:]):
         for a in ga:
             for b in gb:
-                here, there = _token_set(m.scenarios[a][1]), _token_set(m.scenarios[b][1])
+                here, there = m.tokens[a], m.tokens[b]
                 if here != there:
                     raise InvalidModel(f"scenarios {a!r} and {b!r} follow each other in the "
                                        f"sequence but hold different tokens "
                                        f"({sorted(here ^ there)})")
 
-    cache: dict[str, tuple[Matrix, list[Vector]]] = {}
-
     def iteration(s: str) -> tuple[Matrix, list[Vector]]:
-        if s not in cache:
-            actors, channels = m.scenarios[s]
-            cache[s] = _iteration(s, actors, channels, output)
-        return cache[s]
+        return m.iteration(s, output)
 
     def star(group: tuple[str, ...], y: Vector) -> Vector:
         """The token times after any number (zero included) of iterations of
@@ -641,7 +684,7 @@ def latency(model: Mapping, sequence: Mapping, period: Value, output: str) -> Fr
             out = _max(out, _apply(matrix, y, len(outs) * mu))
         return out
 
-    y: Vector = {t: 0 for t in _token_set(m.scenarios[groups[0][0]][1])}
+    y: Vector = {t: 0 for t in m.tokens[groups[0][0]]}
     if repeat is not None:
         y = star(repeat, y)
         visit(repeat, y)                    # outputs of every repetition

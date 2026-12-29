@@ -562,7 +562,9 @@ parsers.
   minus infinity. The final tokens, named by queue position, give the max-plus
   matrix `M[r][c]` (delay from initial token `c` to final token `r`). An
   iteration that cannot complete is a deadlock. The firing order does not
-  matter: dataflow is determinate.
+  matter: dataflow is determinate. An actor can only become able to fire when
+  a token arrives, so after a firing only the consumers of its tokens are
+  tried again.
 - **Guaranteed throughput.** The max-plus automaton has a node per pair of an
   FSM state reachable from the initial state and a token, and for every
   transition `q1 → q2` and every entry `M[r][c]` of the matrix of `q2`'s
@@ -578,6 +580,26 @@ parsers.
   automaton, which is fine for the sizes tested (up to 38 tokens and three
   states); a policy-iteration algorithm can replace it if the checker becomes
   slow on large automata.
+- **Regions.** `region_period` is the same maximum cycle mean over a set of
+  states with transitions of their own, any of which may start: the period of
+  a health mode, and the reference period of the latency. It equals the
+  largest guaranteed period over the start states taken one by one, because a
+  cycle can be reached from each of its own states; one automaton therefore
+  replaces one per start state. `tests/test_oracle.py` compares the two on
+  100 random models with random regions; in 36 of them the result depends on
+  the start state.
+- **One execution per scenario.** `Model` is the plain data read once; it
+  keeps the matrix of each scenario it has executed, and every function takes
+  either form. The checker reads one model per group, so the periods of the
+  group and of its modes use the same matrices, and one more per application
+  with that application's outputs, for its latencies: the reference period
+  and the latency without a fault do not depend on the lost unit. Nothing is
+  kept between two checks, so a design cannot influence the check of another.
+  Executing a scenario again for every figure costs far more: the
+  `mp3decoder` problem (5 scenarios, 1,661 nodes) needed 30 executions
+  instead of 5 and 2.4 s per check instead of 0.29 s, the UAV case study
+  39 ms instead of 18 ms. The reports are the same, character by character,
+  on 5,532 checks of 37 problems, of which 2,342 fail.
 - **Agreement with SDF3.** The semantics above were read in SDF3's source
   (token queues and naming in its max-plus exploration of the SDF analysis
   library, the automaton in its FSM-SADF throughput analysis) and are checked
@@ -2317,8 +2339,10 @@ loads none.
     unfolding, per scenario graph, not on the nodes of a superposed graph;
   - groups are the weakly connected components of the union of the
     binding-aware graphs of every scenario;
-  - the period of a mode is the worst guaranteed period over every start
-    state of its region;
+  - the period of a mode is one maximum cycle mean over its whole region,
+    any state of which may start
+    ([Exact reference analysis](#exact-reference-analysis)), not the largest
+    result of models that start in one state each;
   - tokens are named after their channel (application channels by name,
     pattern edges by actor and roles), so they persist across application
     scenarios as the documented rule says.

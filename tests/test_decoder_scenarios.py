@@ -6,7 +6,7 @@ SDF3's ``mp3decoder`` decode deterministically, and the independent checker
 accepts every decoded design; a short search on the case study completes and
 its reported designs pass the checker. ``SAFESADF_DECODER_GENOMES`` (default
 10,000) sets the genomes of the case study and ``SAFESADF_MP3_GENOMES``
-(default 200; one check takes seconds) those of the mp3decoder problem.
+(default 200; its designs have 1,661 nodes) those of the mp3decoder problem.
 ``SAFESADF_TEST_WORKERS`` sets the number of processes (default: one per
 CPU, at most 8); genome ``i`` depends on ``i`` alone, so the result does not
 depend on it.
