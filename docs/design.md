@@ -39,6 +39,7 @@ Contents
   - [Names of pattern components](#names-of-pattern-components)
 - [Design](#design)
   - [What a design records](#what-a-design-records)
+  - [Idle nodes](#idle-nodes)
   - [What is derived, not stored](#what-is-derived-not-stored)
   - [Names and slots](#names-and-slots)
   - [JSON form](#json-form)
@@ -50,17 +51,22 @@ Contents
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
   - [Genome](#genome)
+  - [Variants of a pattern](#variants-of-a-pattern)
   - [Placement](#placement)
   - [Interchangeable core slots](#interchangeable-core-slots)
   - [Violations of the decoder](#violations-of-the-decoder)
   - [Provisioning, platform and static orders](#provisioning-platform-and-static-orders)
+  - [Health scenarios of a decoded design](#health-scenarios-of-a-decoded-design)
+  - [Tests of the decoder](#tests-of-the-decoder)
 - [Search](#search)
   - [Algorithm and objectives](#algorithm-and-objectives)
   - [Constraint handling](#constraint-handling)
   - [Operators](#operators)
   - [Evaluation in the search](#evaluation-in-the-search)
+  - [Cache of analysis results](#cache-of-analysis-results)
   - [Reported designs and result files](#reported-designs-and-result-files)
   - [Reference runs](#reference-runs)
+  - [Exhaustive reference](#exhaustive-reference)
 - [Independent checker](#independent-checker)
 - [Reuse from SafeDSE](#reuse-from-safedse)
 - [Known limitations](#known-limitations)
@@ -1202,6 +1208,7 @@ makes and the checker re-validates, and nothing else:
 | `patterns` | per actor, the pattern that protects it and the pattern's variant; `none` for an unprotected actor, variant `default` for a catalogue record without variants |
 | `cores` | per core slot in use, its operating mode, the SIL it is provisioned to, and whether it runs certified partitioning |
 | `scenarios` | per health scenario, per core slot that the scenario uses, the static order of the nodes that fire there |
+| `idle` | per core slot, the nodes bound to it that fire in no health scenario (optional, [Idle nodes](#idle-nodes)) |
 | `problem` | the name of the problem the design was made for (optional) |
 
 Bindings and static orders belong to health scenarios, because a failure
@@ -1211,6 +1218,31 @@ share the binding of their health scenario; the order of an application
 scenario is the health scenario's order restricted to the nodes that fire in
 it. Core mode, provisioned SIL and partitioning are per design, not per
 scenario: they describe hardware that is bought and certified once.
+
+### Idle nodes
+
+A component may fire in no health scenario. The usual case is a cold spare
+whose primary shares a card with an unprotected actor of the application:
+the loss of that card stops the application, so the takeover is never
+reached. No static order holds such a node, and without a record of its slot
+the design would be ambiguous. Its card would be missing among the fault
+units when the design is composed again, and its core, card and development
+would cost nothing, which a search would exploit.
+
+A design therefore records these nodes with their slots in `idle`. They count
+like every other node for the used slots, the costs, the memory, the
+placement relations, the SILs and the fault units; they only have no
+execution time and no place in an order. The pattern still demands them: it
+earns its SIL by having the spare. The risk figure shows what such a design
+is worth, because its chain stops at the loss of the shared card.
+
+The field is left out when it is empty, so a design file without idle nodes
+is the same as before the field existed. The checker verifies that an idle
+node fires in no scenario of its own composition and that its core has a WCET
+entry for it (record `idle`), and rejects idle nodes in a static design,
+where every node fires. A component that is bound nowhere, neither in an
+order nor as idle, is not an error of a design file: the checker composes the
+design without it, as it did before.
 
 ### What is derived, not stored
 
@@ -1222,7 +1254,7 @@ disagree with its source, and then one of them would be wrong silently.
   store both a processor and a successor per node; with orders alone the two
   cannot disagree.
 - **The platform** follows from the binding. The cores to buy are the slots
-  in `cores`, which must be exactly the slots that some scenario uses. The
+  in `cores`, which must be exactly the slots that some node is bound to. The
   cards to buy are the cards of those slots.
 - **The implemented SIL of a node** follows from the provisioned SIL of its
   core and from partitioning
@@ -1384,7 +1416,8 @@ from [Analysis of a design](#analysis-of-a-design).
 everything known about one design: the timing above, the takeover latency,
 the cost terms, the memory per slot and the risk figure. A design keeps
 every node on one slot in all its scenarios, so the costs and the memory
-are those of the nodes bound in some scenario, priced as in the static case:
+are those of the nodes it binds, [idle](#idle-nodes) ones included, priced
+as in the static case:
 
 - A node's development cost takes the largest baseline over the graphs that
   hold it, and a slot's memory the largest state size of each node, because
@@ -1573,8 +1606,9 @@ dangerous failure.
   of a unit that another application uses changes this application's chain
   only through the latency, not through its later states.
 - *Use.* The figure is part of `safesadf analyse` and its evaluation file,
-  and the checker recomputes it. It is not yet an objective of the search,
-  and the static evaluator does not compute it. It is not compared with SIL
+  and the checker recomputes it. It can be an objective of the search
+  ([Algorithm and objectives](#algorithm-and-objectives)); the static
+  evaluator does not compute it. It is not compared with SIL
   bands. A spurious stop (the cost of `safe`) has no figure.
 
 ### Cost terms and SIL provisioning
@@ -1647,7 +1681,7 @@ crossover inherited.
 
 | Block | Genes | Decoding |
 |---|---|---|
-| `pattern` | one per actor with more than one admissible pattern | the actor's pattern, from the admissible ones in catalogue order |
+| `pattern` | one per actor with more than one allele: an admissible pattern with one of its variants ([Variants of a pattern](#variants-of-a-pattern)) | the actor's pattern and variant, from its alleles in catalogue order, then in the order of the variants |
 | `binding` | one per node of the unfolded superposed graph: every firing copy of every actor and every component slot, active or not | the node's core slot, from the candidates the decoder offers when it places the node ([Placement](#placement)) |
 | `priority` | one per node, in the same order | the rank of the node in list scheduling: the lower key goes first |
 | `mode` | one per core slot whose type has more than one operating mode | the mode of that slot |
@@ -1661,8 +1695,8 @@ crossover inherited.
   relative position when its list grows or shrinks by an entry. The genome
   is one real vector, so pymoo's real-valued operators apply unchanged, and
   the bounds are 0 and 1 for every gene (`Layout.lower`, `Layout.upper`).
-- **Genes only where there is a choice.** An actor with a single admissible
-  pattern and a core type with a single mode get no gene: such a gene could
+- **Genes only where there is a choice.** An actor with a single
+  allele and a core type with a single mode get no gene: such a gene could
   take only one value and would only absorb mutations. Binding and priority
   genes exist for every node, including component slots of patterns that are
   not chosen, so that the length is fixed; the genes of nodes that do not
@@ -1670,6 +1704,30 @@ crossover inherited.
 - **Layout.** The blocks follow each other in the order of the table
   (`Layout.blocks`), and every gene has a name (`pattern[c_rasta.frontEnd]`,
   `binding[c_rasta.frontEnd_c0]`, `priority[...]`, `mode[12]`) for result files.
+
+### Variants of a pattern
+
+The variants of a pattern (hot, warm and cold standby) are alleles of the
+pattern gene, beside the other patterns: the gene picks from one flat list of
+(pattern, variant) pairs. A second gene for the variant would have a list
+whose length depends on the first, and would do nothing under a pattern
+without variants. The consequence is that a pattern with three variants
+takes three shares of a uniformly drawn key. The variants of a pattern have
+the same components, so a mutation between them keeps the binding. For a
+catalogue without modes every pattern has the one variant `default`, and the
+genome is what it was before variants existed.
+
+A component's WCET key may depend on its state: a warm spare idles with one
+key, takes over with another and runs with a third. A core can host it only
+if the table has an entry, in the core's mode, for *every* key that the
+component uses in the nominal mode of the variant and in the takeover and
+post-fault modes of its reactions, and for its own key
+(`patterns.superpose.mode_keys`). The rule is conservative: under a given
+binding some of these states may never be reached. It makes a node's
+candidates independent of the nodes placed after it, which the decoder
+needs. A variant whose components cannot all be placed under this rule is no
+allele and is noted in `Layout.notes`; an actor left without an allele is
+an input error.
 
 ### Placement
 
@@ -1687,8 +1745,9 @@ The *candidates* of a node are the core slots, in slot order, that meet all
 of the following:
 
 - the slot's core type can be certified to the SIL the node's actor requires;
-- the WCET table has an entry for the node's key on the slot's core type in
-  the slot's mode (the mode gene of the slot decides the mode before any node
+- the WCET table has an entry for the node's key, and for every key it takes
+  in a mode of the chosen variant ([Variants of a pattern](#variants-of-a-pattern)),
+  on the slot's core type in the slot's mode (the mode gene of the slot decides the mode before any node
   is placed);
 - the placement relations with the partners placed before hold;
 - when the safety specification forbids promotion, the slot hosts only nodes
@@ -1773,6 +1832,22 @@ tests produce each kind on small problems built for the purpose.
   design in every process (a test decodes in processes with different hash
   seeds).
 
+### Health scenarios of a decoded design
+
+When the catalogue has patterns with modes (`Problem.modal`), the decoder
+composes the health scenarios of the chosen patterns under the binding
+([Health scenarios](#health-scenarios-and-the-fault-hypothesis)). List
+scheduling runs once, over all nodes of the chosen patterns, whether they
+fire in the nominal mode or not. The order of a core in a scenario is this
+base order restricted to the nodes that fire there. One priority block thus
+serves all scenarios, and no order can deadlock, because the dependencies of
+a scenario are among those of the base graph. The price is that a scenario
+cannot have an order of its own, for example one that favours the spare only
+after a takeover. Nodes that fire in no scenario are recorded as
+[idle](#idle-nodes). Problems without modes take the path above unchanged.
+
+### Tests of the decoder
+
 The exit test decodes 10,000 random genomes on each of three instances
 (SafeDSE's f_both3, f_random_hw and v_nvp: RASTA under both fault classes on
 three core types, under random hardware faults, and with the explicit-voter
@@ -1786,10 +1861,12 @@ check that each core takes the cheaper of promotion and partitioning.
 
 ## Search
 
-*Implemented for static designs* (`search/`, `safesadf search`). NSGA-II
+*Implemented* (`search/`, `safesadf search`), except for applications with
+scenarios of their own. NSGA-II
 (pymoo) varies the decoder's genome ([Genome and decoder](#genome-and-decoder)),
 every genome is decoded and the design evaluated
-([Static evaluation](#static-evaluation)), and the run reports the
+([Static evaluation](#static-evaluation),
+[Analysis of a design](#analysis-of-a-design)), and the run reports the
 non-dominated feasible designs, each re-validated by the independent checker.
 
 - **Fixed-length genome and decoder.** Patterns do not change the topology:
@@ -1813,9 +1890,17 @@ non-dominated feasible designs, each re-validated by the independent checker.
 - **Objectives.** Total cost and the worst period over the applications by
   default; any of total, hardware, development and promotion cost, period and
   number of used cores can be chosen (`METRICS`), which covers the metric
-  pairs of SafeDSE's instances. The risk figure
-  ([Risk figure](#risk-figure)) exists for designs with health scenarios and
-  joins the objectives when the search handles pattern modes.
+  pairs of SafeDSE's instances. For a design with health scenarios the
+  period is the guaranteed one, over every scenario sequence; the periods of
+  the single modes are constraints.
+- **Risk as an objective.** `pfh` is the design's risk figure
+  ([Risk figure](#risk-figure)). It is an objective rather than a constraint,
+  because its absolute value rests on assumed rates and coverage, while the
+  order of the designs is informative. It needs a catalogue with modes, the
+  element `<risk>`, a fault unit of hardware and every failure rate of the
+  platform. A problem that lacks one of them is an input error when the
+  search starts, not a failure of the first design that uses the card
+  without a rate. Cost objectives need a cost model in the same way.
 - **Budget in evaluations.** A run stops at the end of the first generation
   that reaches its budget of evaluated genomes. A genome whose design was
   evaluated before in the run counts, although its figures come from the
@@ -1834,6 +1919,8 @@ one entry per kind of violation (`CONSTRAINTS`), feasible when all are 0:
 | `placement`, `promotion`, `wcet` | the decoder's violations ([Violations of the decoder](#violations-of-the-decoder)): rules broken |
 | `period` | sum over the applications of `(period − bound) / bound` where the period exceeds its bound by more than the back end's tolerance |
 | `memory` | sum over the used cores of `(used − capacity) / capacity` where the memory is exceeded |
+| `mode_period` | sum over the applications and post-fault modes of `(period − bound) / bound`, with the bound of the service that the application delivers in the mode ([Per-mode timing](#per-mode-timing)) |
+| `latency` | sum over the applications and fault units of `(latency − T) / T`, with the process safety time T, where the takeover comes too late ([Takeover latency](#takeover-latency)) |
 
 - **Relative excess** makes periods and memory sizes of different
   magnitudes comparable, so that pymoo's sum of the entries does not let
@@ -1844,8 +1931,11 @@ one entry per kind of violation (`CONSTRAINTS`), feasible when all are 0:
   figures do not exist; its objectives are infinite, and it is ranked only
   by its violations. No problem in `data/` produces one; the tests make one
   on a small problem built for the purpose.
-- Throughput per mode and takeover latency (`mode_period`, `latency`) join
-  the vector with pattern modes.
+- **One entry per kind, not per mode.** The number of health modes and fault
+  units changes from binding to binding, while pymoo needs a vector of fixed
+  length; the sum also counts how many modes miss their bound. The last two
+  entries are 0 for static designs, so their total violation, and with it
+  the search on problems without modes, is unchanged.
 
 ### Operators
 
@@ -1901,10 +1991,54 @@ The operators work per block instead:
   workers). The worker processes import the calling script, so a script
   that runs a search with workers needs the `if __name__ == "__main__":`
   guard.
+- **Designs with health scenarios** are analysed as `safesadf analyse` does,
+  but only as far as the search needs: the takeover latency when some
+  application states a process safety time, the risk figure when it is an
+  objective. The risk figure uses
+  the timing that the constraints have already paid for. The reported
+  designs are analysed in full, so that the checker compares every figure
+  the problem defines, the risk figure included, also in a run that did not
+  optimise it.
 - **SDF3, not the checker's analysis.** The search uses the same back end as
   the evaluator. The checker's exact analysis would be faster on these sizes,
   but the evaluator must share no code with the checker
   ([Independent checker](#independent-checker)).
+
+### Cache of analysis results
+
+*Implemented* (`evaluate/cache.py`). The cache by digest saves the analysis of
+a design seen before. Most new designs still pose questions that were
+answered: a change of one core's mode leaves the scenario graphs of the other
+cores alone, two bindings that differ by the card number give the same graph,
+and the loss of either of two spares leaves the same nodes running. A second
+cache answers these. It sits around the analysis back end
+(`CachingBackend`), so the timing code does not know of it.
+
+- **Key: the content of the model.** A model is brought into a canonical form
+  first. Scenarios, states, channels, tokens and parking actors get names by
+  position, channels are sorted, and the parked tokens of a model with one
+  scenario are dropped, since nothing else uses them. Execution times,
+  rates, dependencies, static orders and the state machine stay. The key is
+  the hash of this form with the question asked (throughput, or latency with
+  its sequence, reference period and output).
+- **The canonical model is what is analysed.** SDF3 prints six digits, and two
+  isomorphic models might differ in the last one. If the first model to come
+  were analysed as it is, the value for the second would depend on which
+  design was evaluated first, and so on the number of workers. Analysing the
+  canonical form makes the answer a function of the key alone. Without
+  the cache the models are analysed as they come, and the tests compare
+  both.
+- **Per worker process, for one run.** Sharing entries between processes would
+  cost more than the few milliseconds of a call. Entries are a hash and a
+  number, so the cache is not bounded. An analysis that raises an error is
+  not remembered.
+- **Effect.** Results are equal with and without the cache on every design of
+  the tiny problem below and in seeded runs. The gain depends on the
+  problem: on `rosvall_sobel` a run of 3000 evaluations took 5 s instead of
+  9.5 s; on `rasta_fm_both3`, where a design is one large graph that rarely
+  repeats, 8 to 10 s against 8 s, no gain (two runs each, 4 workers, on the
+  development machine). It is on by default; `--no-analysis-cache` turns it
+  off.
 
 ### Reported designs and result files
 
@@ -1977,6 +2111,51 @@ The cheapest reported design is not always SafeDSE's design: on f_both3 the
 search also reports total cost 3406 with period 1079, against 1130 for
 SafeDSE's design, which minimised total cost alone and leaves the period
 unoptimised.
+
+---
+
+### Exhaustive reference
+
+*Implemented* (`search/exhaustive.py`). Whether a search finds the true front
+can only be told where the front is known. `exhaustive(problem, objectives,
+out)` evaluates every design of a tiny problem and reports the
+non-dominated ones, or all of them, as design files and a table
+([inputs.md](inputs.md#exhaustive-reference)).
+
+- **What "every design" means.** The designs that the decoder can give
+  without a violation: every allele per actor, every binding that meets the
+  SIL ceilings, WCET entries, placement relations and the promotion rule,
+  every mode of the used slots, and every combination of static orders that
+  forms no cycle with the dependencies. Provisioning follows the decoder's
+  rule. The enumeration uses the decoder's own placement rules but not its
+  genes, its lookahead or its list scheduling. A test confirms that it lists
+  the decoder's range: 20,000 random genomes reach each of the 1200 designs
+  of the tiny problem and no other design.
+- **Symmetry.** Designs that differ only in the numbers of interchangeable
+  cores or cards have the same figures. By default one of each class is
+  evaluated: a new core or card is taken only if it is the first unused one
+  of its kind. `symmetry=False` lists them all.
+- **Stable output.** The members are sorted by feasibility, objectives and
+  digest, and of several designs with equal objectives the front holds the
+  one with the smallest digest; the column `equal` counts them. The files do
+  not depend on the number of workers.
+- **Limits.** The number of designs grows exponentially with the nodes, so a
+  run stops with an error beyond `limit` designs (200,000 by default).
+
+`data/tiny/` holds two such problems, the chain `Src -> P -> K` on three
+single-core cards. In `duplex.yaml` the variants of the duplex standby
+compete: 600 designs, of which 100 miss the process safety time; the
+independent checker passes the other 500 and fails these 100. In
+`static.yaml` patterns without modes compete (1380 designs). The exit test
+(`tests/test_exhaustive.py`) runs the search with 3000 evaluations and a
+population of 50 on seeds 1 and 2; the search front equals the exhaustive
+front in every run: 4 points for (total cost, period) and 9 for (total cost,
+period, PFH) on `duplex.yaml`. The objectives are compared for equality, not
+within a tolerance.
+
+With 3000 evaluations of at most 1200 designs these runs show that the parts
+fit together, not that the search is efficient; for that see the
+[reference runs](#reference-runs).
 
 ---
 
@@ -2069,9 +2248,10 @@ loads none.
   | `design` | the design | as above, with any number of scenarios |
   | `pattern` | each actor | as above; the variant is one of the template's |
   | `scenarios` | the design | it names exactly the composed scenarios; every node keeps one slot in all of them |
+  | `idle` | each [idle node](#idle-nodes) | it is a node of the chosen patterns, fires in no composed scenario, and its core has a WCET entry for it |
   | `activation`, `order` | each scenario | as above, per scenario |
   | `wcet` | each node and scenario | with the key of the node's role state in that scenario |
-  | `placement`, `sil`, `isolation`, `memory`, `cost` | as above | over every node bound in some scenario; a placement member bound in no scenario is recorded as such |
+  | `placement`, `sil`, `isolation`, `memory`, `cost` | as above | over every node bound in some scenario or listed as idle; a placement member bound in no scenario is recorded as such |
   | `period` | each group | the exact guaranteed period over every scenario sequence; the reported period agrees |
   | `mode_period` | each group and health mode | the exact period; the bound of every application's service holds; the reported value agrees |
   | `latency` | each application and fault unit | the exact takeover latency; the process safety time holds; the reported value agrees |
@@ -2282,18 +2462,21 @@ reason as above.
 - The risk figure has one coverage for every unit. It leaves out
   per-execution and systematic failures and the dormancy of cold spares. It
   counts a detected second failure as safe even where the reaction switches
-  to a channel with a latent failure. It is not yet an objective of the
-  search ([Risk figure](#risk-figure)).
+  to a channel with a latent failure ([Risk figure](#risk-figure)).
 - The takeover latency assumes fail-silent failures detected by timeout at
   the WCET, and stops at the first post-fault iteration
   ([Takeover latency](#takeover-latency)).
-- A design records a binding only through the static orders of its
-  scenarios, so a copy that fires in no health scenario (a cold spare whose
-  takeover is never reached because the primary's card also stops the
-  application) has no recorded core. Composing such a design again gives
-  other fault units than the binding it came from. The random designs of the
-  tests avoid this case; recovery bindings will need a binding of their own
-  in the design.
+- A design file that leaves out a component which fires in no health
+  scenario, instead of listing it as [idle](#idle-nodes), is accepted, and
+  its cost lacks that component. The decoder always lists it.
+- The evaluator can reject a design whose exact takeover latency *equals* the
+  process safety time. Its figure is measured against a reference period
+  raised by the back end's tolerance, and for periods above half the process
+  safety time the excess can be larger than the tolerance on the bound: in
+  the case study with a process safety time of 45, the exact latency 45 is
+  reported as 45.0005 and counted as late. The checker decides exactly and
+  accepts it. The error is on the safe side: a design that is late is never
+  accepted. A bound stated slightly above the intended value avoids it.
 - Pattern modes are absorbing after a single permanent fault. A
   per-execution recovery (the recovery block's retry) has its worst case only
   under the `unrestricted` hypothesis, and a reaction cannot shed another
@@ -2317,7 +2500,9 @@ reason as above.
   stays within one actor copy; a node whose candidates are removed by the
   nodes of other actors (forbidden promotion, modes without WCET entries) is
   bound against a rule and reported as a violation.
-- The search handles static designs only, with NSGA-II only. Its operator
+- All health scenarios of a decoded design share one base order per core
+  ([Health scenarios of a decoded design](#health-scenarios-of-a-decoded-design)).
+- The search uses NSGA-II only. Its operator
   settings were chosen on two SafeDSE instances
   ([Reference runs](#reference-runs)); they are defaults, not tuned per
   problem, and find the optimum of `rasta_nvp` in only half of the runs at

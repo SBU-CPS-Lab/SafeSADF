@@ -3,9 +3,10 @@
 A genome is a vector of random keys, reals in [0, 1], in four blocks
 (docs/design.md#genome-and-decoder):
 
-``pattern``   one gene per actor with more than one admissible pattern; it
-              picks the actor's pattern from the admissible ones, in
-              catalogue order
+``pattern``   one gene per actor with more than one *allele*, an admissible
+              pattern with one of its variants (hot, warm or cold standby);
+              it picks the actor's allele, in catalogue order and, within a
+              pattern, in the order of its variants
 ``binding``   one gene per node of the unfolded superposed graph (every
               firing copy of every actor and of every component slot, active
               or not); it picks the node's core slot from the candidates the
@@ -33,9 +34,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from safesadf.design import DEFAULT_VARIANT, PatternChoice
+from safesadf.model.errors import InputError
 from safesadf.model.hsdf import HsdfGraph, unfold
 from safesadf.model.problem import Problem
-from safesadf.patterns.superpose import Superposition
+from safesadf.patterns.superpose import Superposition, placement_obstacle
 
 NO_PATTERN = "none"
 BLOCKS = ("pattern", "binding", "priority", "mode")
@@ -51,10 +54,11 @@ def key_index(key: float, n: int) -> int:
 
 @dataclass(frozen=True)
 class PatternGene:
-    """The pattern gene of an actor (``app.actor``) with more than one
-    admissible pattern; ``options`` in catalogue order."""
+    """The pattern gene of an actor (``app.actor``) with more than one allele;
+    ``options`` are the alleles, in catalogue order and then in the order of
+    the pattern's variants."""
     actor: str
-    options: tuple[str, ...]
+    options: tuple[PatternChoice, ...]
 
 
 @dataclass(frozen=True)
@@ -103,14 +107,16 @@ class ModeGene:
 class Layout:
     """The genome layout of a problem (see the module docstring).
 
-    ``fixed`` maps each actor without a pattern gene to its only pattern.
+    ``fixed`` maps each actor without a pattern gene to its only allele.
     ``graphs`` holds the unfolded superposed graph of each application.
+    ``notes`` has a line per variant left out because it cannot be placed.
     """
     patterns: tuple[PatternGene, ...]
     nodes: tuple[NodeSlot, ...]
     modes: tuple[ModeGene, ...]
-    fixed: Mapping[str, str]
+    fixed: Mapping[str, PatternChoice]
     graphs: Mapping[str, HsdfGraph] = field(repr=False, compare=False)
+    notes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "patterns", tuple(self.patterns))
@@ -150,6 +156,11 @@ class Layout:
                 + tuple(f"priority[{n.name}]" for n in self.nodes)
                 + tuple(f"mode[{g.slot}]" for g in self.modes))
 
+    def alleles(self) -> dict[str, tuple[PatternChoice, ...]]:
+        """The alleles of every actor, in layout order."""
+        genes = {g.actor: g.options for g in self.patterns}
+        return {a: genes[a] if a in genes else (self.fixed[a],) for a in self.actors}
+
     @property
     def actors(self) -> tuple[str, ...]:
         """Every actor (``app.actor``), in layout order."""
@@ -157,6 +168,29 @@ class Layout:
         for n in self.nodes:
             out.setdefault(n.owner, None)
         return tuple(out)
+
+
+def _alleles(problem: Problem, sup: Superposition, app: str, actor: str,
+             patterns: tuple[str, ...]) -> tuple[tuple[PatternChoice, ...], list[str]]:
+    """The alleles of an actor: the variants of its admissible patterns that
+    can be placed with every WCET key that their modes use, and a note per
+    variant that cannot (docs/design.md#variants-of-a-pattern)."""
+    found: list[PatternChoice] = []
+    notes: list[str] = []
+    for pid in patterns:
+        template = sup.catalogue.pattern(pid)
+        for v in template.all_variants:
+            why = placement_obstacle(problem, app, actor, template, sup.faults, variant=v.id) \
+                if template.has_modes else None         # else: admissible() has placed it
+            if why is None:
+                found.append(PatternChoice(pid, v.id))
+            else:
+                notes.append(f"actor {app}.{actor}: variant {v.id!r} of pattern {pid!r} "
+                             f"excluded as unplaceable: {why}")
+    if not found:
+        raise InputError(f"actor {app}.{actor}: no variant of its admissible patterns can be "
+                         f"placed on platform {problem.platform.name!r}. " + "; ".join(notes))
+    return tuple(found), notes
 
 
 def build_layout(problem: Problem, superposition: Superposition | None = None) -> Layout:
@@ -168,7 +202,8 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
         raise ValueError("the problem has a pattern catalogue: pass its superposition")
     cost_model = problem.cost_model
     pattern_genes: list[PatternGene] = []
-    fixed: dict[str, str] = {}
+    fixed: dict[str, PatternChoice] = {}
+    notes: list[str] = []
     nodes: list[NodeSlot] = []
     graphs: dict[str, HsdfGraph] = {}
     group = 0
@@ -181,9 +216,14 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
             copies.setdefault(n.parent, []).append(n)
         for a in g.actors:
             q = f"{g.name}.{a.name}"
-            options = app_sup.applicable[a.name] if app_sup is not None else (NO_PATTERN,)
+            if app_sup is not None:
+                options, left_out = _alleles(problem, superposition, g.name, a.name,
+                                             app_sup.applicable[a.name])
+                notes += left_out
+            else:
+                options = (PatternChoice(NO_PATTERN, DEFAULT_VARIANT),)
             if len(options) > 1:
-                pattern_genes.append(PatternGene(q, tuple(options)))
+                pattern_genes.append(PatternGene(q, options))
             else:
                 fixed[q] = options[0]
             slots = sorted((s for s in app_sup.slots.values() if s.owner == a.name),
@@ -204,4 +244,5 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
                 group += 1
     modes = tuple(ModeGene(s.index, tuple(m.name for m in s.core_type.modes))
                   for s in problem.platform.slots if len(s.core_type.modes) > 1)
-    return Layout(tuple(pattern_genes), tuple(nodes), modes, fixed, graphs)
+    return Layout(tuple(pattern_genes), tuple(nodes), modes, fixed, graphs,
+                  tuple(notes))

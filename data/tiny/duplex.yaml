@@ -1,0 +1,11 @@
+# A problem small enough to evaluate every design (docs/design.md#exhaustive-reference):
+# the chain Src -> P -> K of ../risk on three single-core cards. P needs SIL 2,
+# and only the duplex standby fits; its hot, warm and cold variants compete.
+# Every value is illustrative.
+applications: [../library/chain.sdf.xml]
+platform: platform.xml
+wcet: ../risk/WCETs.xml
+constraints: ../risk/desConst.xml
+safety: ../risk/safety.xml
+patterns: ../patterns_modes.yaml
+cost_model: ../cost_model.xml

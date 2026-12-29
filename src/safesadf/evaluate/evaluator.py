@@ -225,6 +225,9 @@ class Evaluator:
                                  f"only static designs (one health scenario) are evaluated "
                                  f"here; safesadf.evaluate.timing.mode_timing gives the "
                                  f"per-mode timing of the others")
+        if design.idle:
+            raise DesignMismatch(f"the design binds idle nodes {sorted(design.idle_binding)}; in "
+                                 f"a static design every node fires")
         (scenario,) = design.scenarios
         apps = [g.name for g in problem.applications]
 

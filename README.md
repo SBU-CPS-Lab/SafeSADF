@@ -61,7 +61,11 @@ independent checker re-validates designs with health scenarios with its own
 composition and exact analysis, and recomputes their risk figure by its own
 method. `data/case_study/` is a UAV with
 mixed-criticality modes and TMR patterns after Medina et al. (SIES 2016). The
-search over variants and over applications with scenarios is designed (see
+search also chooses the variant of a pattern (hot, warm or cold standby),
+takes the per-mode periods and takeover latencies as constraints and the
+risk figure as an objective, and on a tiny problem its front can be compared
+with that of every design (`safesadf.search.exhaustive`). The search over
+applications with scenarios is designed (see
 [docs/architecture.md](docs/architecture.md)) but not yet implemented.
 
 ## Quick start

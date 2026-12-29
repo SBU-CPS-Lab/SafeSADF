@@ -51,7 +51,7 @@ from safesadf.patterns.modes import NOMINAL, NO_PATTERN, POST, FaultUnit, Health
 from safesadf.patterns.superpose import Superposition
 
 __all__ = ["AppRisk", "Chain", "Risk", "SAFE", "UNSAFE", "ccf_groups", "drives_output", "risk",
-           "risk_chain", "unit_rates"]
+           "risk_chain", "risk_obstacle", "unit_rates"]
 
 SAFE = "safe"
 UNSAFE = "unsafe"
@@ -215,6 +215,34 @@ def risk(problem: Problem, design: Design, timing: ModeTiming | None = None,
         found[app] = AppRisk(app, dist[UNSAFE] / params.mission_time, dist[UNSAFE], dist[SAFE],
                              chain)
     return Risk(sum(a.pfh for a in found.values()), found, params.mission_time)
+
+
+def risk_obstacle(problem: Problem) -> str | None:
+    """Why the risk figure is not defined for every design of ``problem``, or
+    ``None`` when it is: the designs have health scenarios, the safety
+    specification states ``<risk>`` and a fault unit of hardware, and every
+    card (or core type, for fault unit ``core``) states its failure rate."""
+    if not problem.modal:
+        return ("the risk figure is that of designs with health scenarios, but no pattern of "
+                "the problem's catalogue states modes")
+    if problem.safety.risk is None:
+        return ("the safety specification has no <risk> element: the risk figure needs its "
+                "coverage, beta and mission_time")
+    platform = problem.platform
+    if problem.safety.fault_unit == "node":
+        return ("the risk figure needs failure rates of hardware: fault units 'fcr' or 'core', "
+                "not 'node'")
+    if problem.safety.fault_unit == "fcr":
+        without = sorted({f.template for f in platform.fcrs
+                          if platform.template(f.template).failure_rate is None})
+        what = "card templates"
+    else:
+        without = sorted({ct.model for ct in platform.core_types if ct.failure_rate is None})
+        what = "core types"
+    if without:
+        return (f"platform {platform.name!r}: {what} {without} state no failure_rate, which the "
+                f"risk figure needs")
+    return None
 
 
 def unit_rates(problem: Problem, health: HealthModel) -> dict[str, float]:

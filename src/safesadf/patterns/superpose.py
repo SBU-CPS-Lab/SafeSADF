@@ -280,10 +280,32 @@ def role_keys(problem: Problem, app: str, actor: str, pattern: Pattern,
     return {OWNER: owner_key, **{c.role: c.wcet_key(owner_key) for c in pattern.components}}
 
 
+def mode_keys(problem: Problem, app: str, actor: str, pattern: Pattern, variant: str,
+              scenario: str | None = None) -> dict[str, frozenset[str]]:
+    """The WCET-table keys that every role of a pattern may fire with in some
+    mode of ``variant`` (its nominal mode, and the takeover and post-fault
+    modes of its reactions), its own key included. A core that hosts the role
+    needs an entry for each of them (docs/design.md#variants-of-a-pattern)."""
+    keys = {r: {k} for r, k in role_keys(problem, app, actor, pattern, scenario).items()}
+    owner_key = problem.wcet_key(app, actor, scenario)
+    modes = [pattern.variant(variant).nominal]
+    for r in pattern.reactions_of(variant):
+        modes += [r.post] if r.transition is None else [r.transition, r.post]
+    for mode in modes:
+        for role, state in mode.states.items():
+            key = state.wcet_key(owner_key)
+            if key is not None:
+                keys[role].add(key)
+    return {r: frozenset(k) for r, k in keys.items()}
+
+
 def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
-                       faults: frozenset[str], scenario: str | None = None) -> str | None:
+                       faults: frozenset[str], scenario: str | None = None,
+                       variant: str | None = None) -> str | None:
     """Why the pattern cannot be placed for this actor on the platform, or
-    ``None`` when it can.
+    ``None`` when it can. With ``variant``, a role's core needs an entry for
+    every key of :func:`mode_keys`, in one mode; without it, for the role's
+    own key.
 
     Every role must go to a core slot whose type can be certified to the
     actor's required SIL and has a WCET entry for the role's key in some mode,
@@ -299,20 +321,25 @@ def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
     not used yet.
     """
     need = problem.required_sil(app, actor)
-    keys = role_keys(problem, app, actor, pattern, scenario)
+    if variant is None:
+        keys = {r: frozenset((k,))
+                for r, k in role_keys(problem, app, actor, pattern, scenario).items()}
+    else:
+        keys = mode_keys(problem, app, actor, pattern, variant, scenario)
     wcet = problem.wcet
     slots = problem.platform.slots
 
-    def hosts(slot: Slot, key: str) -> bool:
+    def hosts(slot: Slot, wanted: frozenset[str]) -> bool:
         ct = slot.core_type
-        return ct.max_sil >= need and any(wcet.get(key, ct.model, m.name) is not None
-                                          for m in ct.modes)
+        return ct.max_sil >= need and any(
+            all(wcet.get(k, ct.model, m.name) is not None for k in wanted) for m in ct.modes)
 
     roles = list(pattern.roles)
     candidates = {r: [s for s in slots if hosts(s, keys[r])] for r in roles}
     for r in roles:
         if not candidates[r]:
-            return (f"no core type can host role {r!r} (WCET key {keys[r]!r}) at SIL {need}: "
+            named = ", ".join(map(repr, sorted(keys[r])))
+            return (f"no core type can host role {r!r} (WCET key {named}) at SIL {need}: "
                     f"none is certifiable to SIL {need} with a WCET entry for that key")
     pairs: list[tuple[str, str, str]] = []
     for pl in pattern.placements(faults):

@@ -1,0 +1,10 @@
+# The chain of duplex.yaml with the catalogue of patterns without health modes:
+# several patterns compete for P, and every design is static. Every value is
+# illustrative.
+applications: [../library/chain.sdf.xml]
+platform: platform.xml
+wcet: ../library/WCETs.xml
+constraints: ../library/desConst.xml
+safety: ../risk/safety.xml
+patterns: ../patterns.yaml
+cost_model: ../cost_model.xml

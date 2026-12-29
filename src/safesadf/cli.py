@@ -82,6 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--join", type=float, default=Settings.join,
                    help="probability that a mutated binding gene copies another one's key "
                         f"(default {Settings.join})")
+    s.add_argument("--no-analysis-cache", action="store_true",
+                   help="analyse every scenario model again (same results, slower)")
     s.add_argument("--no-check", action="store_true",
                    help="do not re-validate the reported designs")
     s.add_argument("--quiet", action="store_true", help="print nothing but errors")
@@ -109,7 +111,7 @@ def search(args: argparse.Namespace) -> int:
                              objectives=tuple(o.strip() for o in args.objectives.split(",")),
                              workers=args.workers, crossover=args.crossover,
                              mutation=dict(args.mutation), sigma=args.sigma,
-                             join=args.join)
+                             join=args.join, analysis_cache=not args.no_analysis_cache)
                     for k in args.seeds]
     except ValueError as e:
         print(f"safesadf search: {e}", file=sys.stderr)

@@ -318,7 +318,23 @@ class _Run:
         if not modal and len(d.scenarios) != 1:
             bad.append(f"it has health scenarios {sorted(d.scenarios)}; only static designs "
                        f"(one health scenario) are checked")
+        if d.idle and not modal:
+            bad.append("it lists idle nodes, but every node of a static design fires")
         used: set[int] = set()
+        ordered = {n for entries in d.scenarios.values() for _, order in entries for n in order}
+        idle: set[str] = set()
+        for slot, resting in d.idle:
+            used.add(slot)
+            if not resting:
+                bad.append(f"idle: slot {slot} lists no node")
+            if slot not in d.cores:
+                bad.append(f"idle: slot {slot} has no core entry")
+            for n in resting:
+                if n in idle:
+                    bad.append(f"idle node {n!r} is bound twice")
+                if n in ordered:
+                    bad.append(f"node {n!r} is listed as idle but is in a static order")
+                idle.add(n)
         for name, entries in d.scenarios.items():
             if not _IDENTIFIER.match(name):
                 bad.append(f"scenario name {name!r} is not an identifier")
@@ -802,7 +818,8 @@ class _Run:
         self._cores(d)
         orders = {name: {slot: order for slot, order in entries}
                   for name, entries in d.scenarios.items()}
-        binding: dict[str, int] = {}
+        resting = {n: slot for slot, nodes in d.idle for n in nodes}
+        binding: dict[str, int] = dict(resting)
         moved: list[str] = []
         for name in sorted(orders):
             for slot, order in orders[name].items():
@@ -845,13 +862,18 @@ class _Run:
         if bad:
             self.failed.add("scenarios")
 
-        # nodes that fire in some scenario, with their firing in some graph
+        if resting:
+            self._idle(d, comp, resting)
+
+        # nodes that fire in some scenario or are bound as idle, with their
+        # firing in some graph
         nodes: dict[str, tuple[str, Firing]] = {}
         self.state_of, self.base_of = {}, {}
         for (app, _), act in comp.actives.items():
             for f in act.firings.values():
                 n = f"{app}.{f.name}"
-                if not any(n in sc.firing for sc in comp.scenarios.values()):
+                if n not in resting and \
+                        not any(n in sc.firing for sc in comp.scenarios.values()):
                     continue
                 nodes.setdefault(n, (app, f))
                 self.state_of[n] = max(self.state_of.get(n, 0), f.node.state)
@@ -880,6 +902,31 @@ class _Run:
         self._cost(d, nodes, binding, ev)
         self._risk(comp, ev)
         return self._done()
+
+    def _idle(self, d: DesignFile, comp: composition.Composition,
+              resting: dict[str, int]) -> None:
+        """A record per idle node: it fires in no composed scenario, and its
+        core could run it."""
+        slots = self.p.platform.slots
+        keys = {f"{app}.{f.name}": f.node.key for (app, _), act in comp.actives.items()
+                for f in act.firings.values()}
+        for n, s in sorted(resting.items()):
+            fires = [name for name, sc in comp.scenarios.items() if n in sc.firing]
+            bad = []
+            if n not in keys:
+                bad.append(f"{n} is no node of the chosen patterns")
+            if fires:
+                bad.append(f"{n} is listed as idle but fires in {fires}")
+            if self._valid(d, s):
+                ct, mode = slots[s].core, d.cores[s].mode
+                if n in keys and self.p.wcet.time(keys[n], ct.model, mode) is None:
+                    bad.append(f"the WCET table has no entry for {keys[n]!r} on {ct.model!r} in "
+                               f"mode {mode!r}: the binding is forbidden")
+            self.add("idle", not bad, n,
+                     "; ".join(bad) if bad else f"fires in no scenario; bound to slot {s}",
+                     slot=s, scenarios=fires)
+            if bad:
+                self.failed.add("activation")
 
     def _mode_activation(self, name: str, sc: composition.Combined, here: dict[str, int]) -> None:
         extra = sorted(n for n in here if n not in sc.firing)

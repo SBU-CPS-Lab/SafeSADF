@@ -5,8 +5,9 @@ See docs/design.md#analysis-of-a-design. :func:`analyse` combines
 :func:`~safesadf.evaluate.timing.mode_timing`, the cost terms of
 :mod:`~safesadf.evaluate.cost` and :func:`~safesadf.evaluate.risk.risk`; it
 is what ``safesadf analyse`` reports. A design keeps every node on one slot
-in all its scenarios, so the costs and the memory are those of the nodes
-bound in some scenario, priced as in the static case:
+in all its scenarios, so the costs and the memory are those of the nodes it
+binds, idle ones included (docs/design.md#idle-nodes), priced as in the
+static case:
 
 * a node's development cost uses the largest baseline of its task type over
   the graphs that hold it (an actor of an application with scenarios may
@@ -61,6 +62,11 @@ class Analysis:
     def __post_init__(self) -> None:
         object.__setattr__(self, "memory", MappingProxyType(dict(self.memory)))
         object.__setattr__(self, "violations", tuple(self.violations))
+
+    @property
+    def worst_period(self) -> float:
+        """The largest guaranteed period over the applications."""
+        return max(g.guaranteed_period for g in self.timing.groups)
 
     @property
     def feasible(self) -> bool:
@@ -118,7 +124,7 @@ def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = 
         backend = Sdf3Backend()
     timing = mode_timing(problem, design, backend, superposition, latency=latency)
     health = timing.health
-    binding: dict[str, int] = {}
+    binding: dict[str, int] = design.idle_binding
     for name in design.scenarios:
         binding.update(design.binding(name))
 

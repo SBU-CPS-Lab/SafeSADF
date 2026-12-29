@@ -18,11 +18,15 @@ import numpy as np
 from pymoo.core.problem import Problem as PymooProblem
 
 from safesadf.decode.decoder import Decoded, Decoder
+from safesadf.design import Design
+from safesadf.evaluate.analysis import analyse
 from safesadf.evaluate.backend import AnalysisBackend
-from safesadf.evaluate.evaluator import Evaluation, Evaluator
+from safesadf.evaluate.cache import CachingBackend
+from safesadf.evaluate.evaluator import Evaluator
+from safesadf.evaluate.risk import risk_obstacle
 from safesadf.model.problem import Problem, load_problem
-from safesadf.search.objectives import (CONSTRAINTS, DEFAULT_OBJECTIVES, METRICS, Outcome,
-                                        constraint_vector, digest, metric_names)
+from safesadf.search.objectives import (CONSTRAINTS, DEFAULT_OBJECTIVES, METRICS, Figures, Outcome,
+                                        check_metrics, constraint_vector, digest, metric_names)
 
 __all__ = ["BackendFactory", "LogEntry", "SearchProblem", "Worker"]
 
@@ -33,29 +37,52 @@ BackendFactory = Callable[[], AnalysisBackend]
 
 
 class Worker:
-    """Decoder and evaluator of one problem."""
+    """Decoder and evaluator of one problem.
+
+    With ``analysis_cache`` the worker analyses each scenario model once
+    (docs/design.md#cache-of-analysis-results). Raises
+    :class:`~safesadf.model.errors.InputError` when the problem lacks an
+    input that an objective needs.
+    """
 
     def __init__(self, problem: Problem, objectives: Sequence[str] = DEFAULT_OBJECTIVES,
-                 backend: BackendFactory | None = None) -> None:
+                 backend: BackendFactory | None = None, analysis_cache: bool = True) -> None:
         self.problem = problem
         self.objectives = metric_names(objectives)
+        check_metrics(problem, self.objectives)
         self.decoder = Decoder(problem)
-        self.evaluator = Evaluator(None if backend is None else backend())
+        self.kernel = Evaluator(None if backend is None else backend()).backend
+        self.backend = CachingBackend(self.kernel) if analysis_cache else self.kernel
+        self.evaluator = Evaluator(self.backend)
+        self._timed = any(problem.process_safety_time(a.name) is not None
+                          for a in problem.applications)
+        self._has_risk = risk_obstacle(problem) is None
 
     def decode(self, genome: Sequence[float]) -> Decoded:
         return self.decoder.decode(genome)
 
-    def evaluate(self, decoded: Decoded) -> Evaluation:
-        return self.evaluator.evaluate(self.problem, decoded.design, self.decoder.superposition)
+    def evaluate(self, decoded: Decoded, full: bool = False) -> Figures:
+        """The figures of a decoded design: those that the objectives and the
+        constraints need, or, with ``full``, every figure that the problem
+        defines (the takeover latencies without a process safety time, and
+        the risk figure when it is no objective)."""
+        if not self.problem.modal:
+            return self.evaluator.evaluate(self.problem, decoded.design,
+                                           self.decoder.superposition)
+        return analyse(self.problem, decoded.design, self.backend, self.decoder.superposition,
+                       latency=full or self._timed,
+                       with_risk="pfh" in self.objectives or (full and self._has_risk))
 
     def outcome(self, genome: Sequence[float]) -> Outcome:
         """Decode ``genome`` and, unless the decoder broke a rule, evaluate the
         design."""
-        decoded = self.decode(genome)
-        evaluation = None if decoded.violations else self.evaluate(decoded)
-        return self.judge(decoded, evaluation)
+        return self.rate(self.decode(genome))
 
-    def judge(self, decoded: Decoded, evaluation: Evaluation | None) -> Outcome:
+    def rate(self, decoded: Decoded) -> Outcome:
+        """Evaluate a decoded design unless the decoder broke a rule."""
+        return self.judge(decoded, None if decoded.violations else self.evaluate(decoded))
+
+    def judge(self, decoded: Decoded, evaluation: Figures | None) -> Outcome:
         design = decoded.design
         if evaluation is None:
             objectives = (float("inf"),) * len(self.objectives)
@@ -74,9 +101,15 @@ _worker: Worker | None = None
 
 
 def _start(problem_path: str, objectives: tuple[str, ...],
-           backend: BackendFactory | None) -> None:
+           backend: BackendFactory | None, analysis_cache: bool) -> None:
     global _worker
-    _worker = Worker(load_problem(problem_path), objectives, backend)
+    _worker = Worker(load_problem(problem_path), objectives, backend, analysis_cache)
+
+
+def _rate(design: str) -> Outcome:
+    """The outcome of a design given as its JSON text."""
+    assert _worker is not None, "worker process not initialised"
+    return _worker.rate(Decoded(Design.from_json(design)))
 
 
 def _outcome(genome: list[float]) -> Outcome:
@@ -113,7 +146,8 @@ class SearchProblem(PymooProblem):
 
     def __init__(self, problem: str | Path | Problem,
                  objectives: Sequence[str] = DEFAULT_OBJECTIVES,
-                 backend: BackendFactory | None = None, workers: int = 1) -> None:
+                 backend: BackendFactory | None = None, workers: int = 1,
+                 analysis_cache: bool = True) -> None:
         if isinstance(problem, Problem):
             if workers > 1:
                 raise ValueError("evaluation in worker processes needs the problem file's path")
@@ -122,7 +156,7 @@ class SearchProblem(PymooProblem):
         else:
             self.path = str(problem)
             loaded = load_problem(self.path)
-        self.worker = Worker(loaded, objectives, backend)
+        self.worker = Worker(loaded, objectives, backend, analysis_cache)
         self.objectives = self.worker.objectives
         layout = self.worker.decoder.layout
         super().__init__(n_var=layout.size, n_obj=len(self.objectives),
@@ -132,7 +166,7 @@ class SearchProblem(PymooProblem):
         if workers > 1:
             self._pool = ProcessPoolExecutor(
                 max_workers=workers, initializer=_start,
-                initargs=(self.path, self.objectives, backend))
+                initargs=(self.path, self.objectives, backend, analysis_cache))
         self.cache: dict[str, Outcome] = {}
         self.genome: dict[str, tuple[float, ...]] = {}   # digest -> first genome giving it
         self.log: list[LogEntry] = []

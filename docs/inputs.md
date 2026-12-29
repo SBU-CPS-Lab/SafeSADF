@@ -168,15 +168,17 @@ patterns add, named by [superposition](design.md#names-of-pattern-components).)
 | `format`, `version` | `"safesadf-design"` and `1`; any other value is rejected |
 | `problem` | optional: the name of the problem |
 | `patterns` | every actor, as `<application>.<actor>`: its pattern (`none` for an unprotected actor) and variant (`default` for a pattern without variants) |
-| `cores` | one entry per core slot used in some scenario: `slot` (index into the platform's expanded slot list), `mode` (an operating mode of its core type), `sil` (0 to 4, the provisioned SIL), `partitioned` (`true` or `false`) |
+| `cores` | one entry per core slot that holds a node: `slot` (index into the platform's expanded slot list), `mode` (an operating mode of its core type), `sil` (0 to 4, the provisioned SIL), `partitioned` (`true` or `false`) |
 | `scenarios` | per health scenario (an identifier), one entry per core slot it uses: `slot` and `order`, the static order of the nodes bound to it, each `<application>.<node>` |
+| `idle` | optional: one entry per core slot with nodes that fire in no health scenario ([design.md](design.md#idle-nodes)): `slot` and `nodes`, sorted; for example `[{"slot": 1, "nodes": ["chain.P_c0"]}]`. Left out when there are none; never present in a static design |
 
-The binding of a node is the slot whose order holds it. Reading rejects, with
+The binding of a node is the slot whose order holds it, or its slot in `idle`. Reading rejects, with
 a message naming the element: unknown, missing or duplicate keys; a slot that
 is negative or not an integer; a slot listed twice in `cores` or in one
 scenario; a SIL outside 0 to 4; a `partitioned` that is not a boolean; a node
 bound twice in one scenario; an empty order; a slot in an order without a
-`cores` entry, or a `cores` entry that no scenario uses; a node name without
+`cores` entry, or a `cores` entry that no scenario and no idle node uses; an
+idle node that is in an order or bound twice; a node name without
 an application part, or of an application that has no actor in `patterns`.
 
 ## Evaluation file
@@ -300,7 +302,7 @@ front/<rank>.check.json         the checker's log of both (check log, above)
 | `digest` | SHA-256 of the design file's canonical text: equal designs have equal digests |
 | `cached` | 1 if the design had been evaluated before in the run (its figures are reused) |
 | `feasible` | 1 if no constraint is violated |
-| one column per objective | its value; empty for a design with decoder violations, which is not evaluated |
+| one column per objective | its value (`pfh` in dangerous failures per hour); empty for a design with decoder violations, which is not evaluated |
 | `violation` | the sum of the constraint vector ([design.md](design.md#constraint-handling)) |
 | `violations` | `kind:subject=amount`, separated by `;` (for example `period:a_sobel=12.5`) |
 
@@ -320,7 +322,7 @@ checked) and `design` (the path of the design file).
 | `format`, `version` | `"safesadf-search-run"` and `1` |
 | `problem` | `file` (as given) and `name` |
 | `algorithm` | `"NSGA-II"` |
-| `settings` | `evaluations` (budget), `pop_size`, `seed`, `objectives`, `workers`, `crossover`, `mutation` (expected mutated genes per block), `sigma`, `join` |
+| `settings` | `evaluations` (budget), `pop_size`, `seed`, `objectives`, `workers`, `crossover`, `mutation` (expected mutated genes per block), `sigma`, `join`, `analysis_cache` |
 | `constraints` | the kinds of the constraint vector, in order |
 | `backend` | the analysis back end's class |
 | `genes` | the length of the genome |
@@ -332,7 +334,41 @@ checked) and `design` (the path of the design file).
 | `versions` | of `safesadf`, `pymoo` and `numpy` |
 
 `evaluations.csv` and `front.csv` depend only on the problem, the settings
-other than `workers`, and the analysis back end.
+other than `workers` and `analysis_cache`, and the analysis back end.
+
+## Exhaustive reference
+
+`safesadf.search.exhaustive` with `out` writes the reference front of a tiny
+problem, or all its designs, into an empty directory
+([reasons](design.md#exhaustive-reference)):
+
+```
+exhaustive.json                  summary
+designs.csv                      one row per reported design
+designs/<rank>.design.json       the design (design file, above)
+designs/<rank>.evaluation.json   its figures (evaluation file, above)
+designs/<rank>.check.json        the checker's log of both (check log, above)
+```
+
+`designs.csv` is sorted by feasibility (feasible first), violation,
+objectives and digest. Its columns are `rank`, `digest`, `feasible` (1 or 0),
+one column per objective, `violation` (the sum of the constraint vector),
+`equal` (the number of enumerated feasible designs with the same objectives,
+this one included; 0 for an infeasible design), the cost terms and `cores` as
+in `front.csv`, `check` and `design`.
+
+| Key of `exhaustive.json` | Content |
+|---|---|
+| `format`, `version` | `"safesadf-exhaustive"` and `1` |
+| `problem`, `objectives` | the problem's name; the objectives in order |
+| `keep` | `"front"` or `"all"` |
+| `symmetry` | `true` when one design per renumbering of interchangeable cores and cards was evaluated |
+| `designs`, `feasible`, `reported` | designs enumerated, feasible ones among them, rows of `designs.csv` |
+| `front` | the non-dominated objective vectors, sorted |
+
+The files other than the check logs, which name the files they read, depend
+only on the problem, the objectives, `keep`, `symmetry` and the analysis back
+end.
 
 ## Pattern catalogue
 

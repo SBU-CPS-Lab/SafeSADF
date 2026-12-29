@@ -178,9 +178,10 @@ def test_duplicates_are_genomes_that_decode_to_the_same_design(both3) -> None:
     x = rng.random(layout.size)
     y = x.copy()
     # change the binding key of a node that does not fire: the same design
-    choice = {**layout.fixed, **{g.actor: g.options[min(int(x[k] * len(g.options)),
-                                                         len(g.options) - 1)]
+    chosen = {**layout.fixed, **{g.actor: g.options[min(int(x[k] * len(g.options)),
+                                                        len(g.options) - 1)]
                                  for k, g in enumerate(layout.patterns)}}
+    choice = {actor: c.pattern for actor, c in chosen.items()}
     inactive = [i for i, n in enumerate(layout.nodes) if not n.active(choice)]
     assert inactive
     k = layout.blocks["binding"].start + inactive[0]
@@ -210,11 +211,12 @@ def test_constraint_vector_normalises_the_excess() -> None:
                     costs=Costs(0, 0, 0, 0, 0), memory={3: (150, 100)},
                     violations=(Violation("period", "a_sobel", 0.5 * bound),
                                 Violation("memory", "slot 3", 50)))
-    assert constraint_vector(problem, (), ev) == (0.0, 0.0, 0.0, 0.5, 0.5)
+    assert constraint_vector(problem, (), ev) == (0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0)
     decoder = (Violation("placement", "x", 2.0), Violation("wcet", "y", 1.0),
                Violation("placement", "z", 1.0))
-    assert constraint_vector(problem, decoder, None) == (3.0, 0.0, 1.0, 0.0, 0.0)
-    assert CONSTRAINTS == ("placement", "promotion", "wcet", "period", "memory")
+    assert constraint_vector(problem, decoder, None) == (3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    assert CONSTRAINTS == ("placement", "promotion", "wcet", "period", "memory",
+                           "mode_period", "latency")
 
 
 def _forbidden_promotion() -> Problem:
@@ -238,7 +240,7 @@ def test_a_design_with_decoder_violations_is_not_evaluated() -> None:
     o = w.outcome([0.5] * w.decoder.layout.size)
     assert not o.evaluated and not o.feasible
     assert o.objectives == (math.inf, math.inf)
-    assert o.constraints == (0.0, 1.0, 0.0, 0.0, 0.0)
+    assert o.constraints == (0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     assert o.violations == (Violation("promotion", "app.y", 1.0),)
     with SearchProblem(_forbidden_promotion(), backend=ExactBackend) as sp:
         out = sp.evaluate(np.full((3, sp.n_var), 0.5), return_as_dictionary=True)

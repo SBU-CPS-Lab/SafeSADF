@@ -59,6 +59,7 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_decoder.py       # genome layout and decoder (about 2 minutes)
 SAFESADF_DECODER_GENOMES=500 .venv/bin/pytest tests/test_decoder.py   # fewer random genomes
 .venv/bin/pytest tests/test_search.py        # search (about 25 minutes, 22 of them in the exit test)
+.venv/bin/pytest tests/test_exhaustive.py    # variants, analysis cache, search against the exact front (about 2.5 minutes)
 SAFESADF_SEARCH_SEEDS=2 .venv/bin/pytest tests/test_search.py   # fewer seeds in the exit test
 ```
 
@@ -491,12 +492,13 @@ checker re-validate each of them and writes the result files
 | `--seeds S` | `3`, `1-10` or `1,4,7` (default `1`) |
 | `--evaluations N` | budget per run: genomes evaluated, repeats of a design included (default 10000) |
 | `--pop-size N` | population size (default 50) |
-| `--objectives A,B` | from `total_cost`, `period`, `hardware_cost`, `development_cost`, `promotion_cost`, `cores` (default `total_cost,period`) |
+| `--objectives A,B` | from `total_cost`, `period`, `hardware_cost`, `development_cost`, `promotion_cost`, `cores` and `pfh` (default `total_cost,period`) |
 | `--workers N` | evaluation processes (default 1); the results do not depend on it |
 | `--crossover P` | crossover probability (default 0.9) |
 | `--mutation BLOCK=R` | expected mutated genes per block and offspring, repeatable (default 1 for each block) |
 | `--join P` | probability that a mutated binding gene copies another binding gene's key (default 0.5) |
 | `--sigma S` | standard deviation of a priority mutation (default 0.1) |
+| `--no-analysis-cache` | analyse every scenario model again; the results are the same ([design.md](design.md#cache-of-analysis-results)) |
 | `--no-check` | do not re-validate the reported designs |
 | `--quiet` | print only errors |
 
@@ -523,6 +525,37 @@ if __name__ == "__main__":          # needed with workers > 1: the worker proces
 
 `safesadf.search.SearchProblem` is the pymoo problem itself, for other pymoo
 algorithms; `safesadf.search.Worker` decodes and evaluates a single genome.
+
+With a catalogue of patterns with modes, the search also chooses the variant
+of every pattern, and the period bounds of the post-fault modes and the
+process safety times are constraints. `pfh`, the risk figure, needs `<risk>`
+and failure rates ([inputs.md](inputs.md#risk-parameters)):
+
+```bash
+.venv/bin/safesadf search data/risk/chain.yaml --out runs/risk \
+    --objectives total_cost,period,pfh --evaluations 3000 --workers 8
+```
+
+### Evaluating every design of a tiny problem
+
+`exhaustive` gives the exact front that a search result can be compared with
+([design.md](design.md#exhaustive-reference), files in
+[inputs.md](inputs.md#exhaustive-reference)):
+
+```python
+from safesadf.search import exhaustive
+
+if __name__ == "__main__":
+    r = exhaustive("data/tiny/duplex.yaml", ("total_cost", "period", "pfh"),
+                   out="runs/tiny", workers=8)      # keep="all" reports every design
+    r.designs, r.feasible           # (600, 500)
+    len(r.front)                    # 9 non-dominated objective vectors
+    r.checked                       # True
+```
+
+`enumerate_designs(problem)` yields the designs alone, without evaluating
+them. A problem with more than `limit` designs (200,000 by default) raises
+`LimitExceeded`.
 
 ### Examples
 

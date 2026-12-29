@@ -13,28 +13,39 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from safesadf.design import Design, Violation
+from safesadf.evaluate.analysis import Analysis
 from safesadf.evaluate.evaluator import Evaluation
+from safesadf.evaluate.risk import risk_obstacle
+from safesadf.model.errors import InputError
 from safesadf.model.problem import Problem
 
-__all__ = ["CONSTRAINTS", "DEFAULT_OBJECTIVES", "METRICS", "Outcome", "constraint_vector",
-           "digest", "metric_names"]
+__all__ = ["CONSTRAINTS", "DEFAULT_OBJECTIVES", "METRICS", "Figures", "Outcome",
+           "check_metrics", "constraint_vector", "digest", "metric_names"]
 
-#: Metrics that can be objectives, by name: the evaluation and the design
-#: give the value; all are minimised.
-METRICS: dict[str, Callable[[Evaluation, Design], float]] = {
+#: The figures of a design: an :class:`Evaluation` for a static design, an
+#: :class:`Analysis` for one with health scenarios.
+Figures = Evaluation | Analysis
+
+#: Metrics that can be objectives, by name: the figures and the design give
+#: the value; all are minimised. ``period`` is the worst guaranteed period
+#: over the applications, ``pfh`` the risk figure (dangerous failures per hour).
+METRICS: dict[str, Callable[[Figures, Design], float]] = {
     "total_cost": lambda ev, d: float(ev.costs.total),
     "period": lambda ev, d: float(ev.worst_period),
     "hardware_cost": lambda ev, d: float(ev.costs.hardware),
     "development_cost": lambda ev, d: float(ev.costs.development),
     "promotion_cost": lambda ev, d: float(ev.costs.promotion),
     "cores": lambda ev, d: float(len(d.used_slots())),
+    "pfh": lambda ev, d: float(ev.risk.pfh),
 }
+_COSTS = ("total_cost", "hardware_cost", "development_cost", "promotion_cost")
 
 DEFAULT_OBJECTIVES = ("total_cost", "period")
 
 #: The kinds of violation, in the order of the constraint vector: the
-#: decoder's broken rules, then the evaluation's bounds.
-CONSTRAINTS = ("placement", "promotion", "wcet", "period", "memory")
+#: decoder's broken rules, then the evaluation's bounds; the last two only
+#: occur in designs with health scenarios.
+CONSTRAINTS = ("placement", "promotion", "wcet", "period", "memory", "mode_period", "latency")
 
 
 def metric_names(names: Sequence[str]) -> tuple[str, ...]:
@@ -50,13 +61,26 @@ def metric_names(names: Sequence[str]) -> tuple[str, ...]:
     return names
 
 
+def check_metrics(problem: Problem, names: Sequence[str]) -> None:
+    """Raise :class:`InputError` when ``problem`` lacks an input that one of
+    the metrics ``names`` needs."""
+    costs = [n for n in names if n in _COSTS]
+    if costs and problem.cost_model is None:
+        raise InputError(f"objective {costs[0]!r} needs a cost model; add the key 'cost_model' "
+                         f"to the problem file")
+    if "pfh" in names:
+        why = risk_obstacle(problem)
+        if why is not None:
+            raise InputError(f"objective 'pfh': {why}")
+
+
 def digest(design: Design) -> str:
     """A hash of the design's canonical JSON form: equal for equal designs."""
     return hashlib.sha256(design.to_json().encode()).hexdigest()
 
 
 def constraint_vector(problem: Problem, violations: Sequence[Violation],
-                      evaluation: Evaluation | None) -> tuple[float, ...]:
+                      evaluation: Figures | None) -> tuple[float, ...]:
     """One entry per kind of :data:`CONSTRAINTS`; 0 when nothing of that kind
     is broken, otherwise positive:
 
@@ -64,7 +88,12 @@ def constraint_vector(problem: Problem, violations: Sequence[Violation],
     - period: the sum over applications of the excess over the bound,
       relative to the bound;
     - memory: the sum over cores of the excess over the capacity, relative
-      to the capacity.
+      to the capacity;
+    - mode_period: the sum over applications and post-fault modes of the
+      excess over the bound of the service that the application delivers in
+      the mode, relative to that bound;
+    - latency: the sum over applications and fault units of the excess of the
+      takeover latency over the process safety time, relative to it.
     """
     out = dict.fromkeys(CONSTRAINTS, 0.0)
     for v in violations:
@@ -78,6 +107,13 @@ def constraint_vector(problem: Problem, violations: Sequence[Violation],
             elif v.kind == "memory":
                 slot = int(v.subject.removeprefix("slot "))
                 out["memory"] += float(v.amount) / evaluation.memory[slot][1]
+            elif v.kind == "mode_period":
+                app, _, mode = v.subject.partition(" in ")
+                bound = problem.period_bound(app, evaluation.timing.health.service(mode, app))
+                out["mode_period"] += float(v.amount) / bound
+            elif v.kind == "latency":
+                app = v.subject.partition(" on loss of ")[0]
+                out["latency"] += float(v.amount) / problem.process_safety_time(app)
             else:
                 raise ValueError(f"unexpected violation of the evaluation {v}")
     return tuple(out[k] for k in CONSTRAINTS)

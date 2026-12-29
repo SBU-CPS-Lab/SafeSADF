@@ -36,11 +36,14 @@ class CoreChoice:
 @dataclass(frozen=True)
 class DesignFile:
     """``patterns`` maps ``app.actor`` to (pattern, variant); ``scenarios``
-    maps a health scenario to its (slot, order) entries in file order."""
+    maps a health scenario to its (slot, order) entries in file order;
+    ``idle`` holds the (slot, nodes) entries of the nodes that the file says
+    fire in no scenario."""
     problem: str | None
     patterns: Mapping[str, tuple[str, str]]
     cores: Mapping[int, CoreChoice]
     scenarios: Mapping[str, tuple[tuple[int, tuple[str, ...]], ...]]
+    idle: tuple[tuple[int, tuple[str, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("patterns", "cores", "scenarios"):
@@ -150,7 +153,7 @@ def _head(doc: object, fmt: str, keys: tuple[str, ...], optional: tuple[str, ...
 
 
 def read_design(path: str | Path) -> DesignFile:
-    doc = _head(_load(path), DESIGN_FORMAT, ("patterns", "cores", "scenarios"))
+    doc = _head(_load(path), DESIGN_FORMAT, ("patterns", "cores", "scenarios"), ("idle",))
     if not isinstance(doc["patterns"], dict):
         raise FileFormatError("patterns must be an object")
     patterns = {}
@@ -190,7 +193,19 @@ def read_design(path: str | Path) -> DesignFile:
                 raise FileFormatError(f"{where}.order must be a list of node names")
             orders.append((slot, tuple(e["order"])))
         scenarios[name] = tuple(orders)
-    return DesignFile(doc.get("problem"), patterns, cores, scenarios)
+    if not isinstance(doc.get("idle", []), list):
+        raise FileFormatError("idle must be a list")
+    idle = []
+    for i, e in enumerate(doc.get("idle", [])):
+        where = f"idle[{i}]"
+        e = _obj(where, e, ("slot", "nodes"))
+        slot = _int(f"{where}.slot", e["slot"])
+        if any(slot == s for s, _ in idle):
+            raise FileFormatError(f"{where}: slot {slot} is listed twice")
+        if not isinstance(e["nodes"], list) or not all(isinstance(n, str) for n in e["nodes"]):
+            raise FileFormatError(f"{where}.nodes must be a list of node names")
+        idle.append((slot, tuple(e["nodes"])))
+    return DesignFile(doc.get("problem"), patterns, cores, scenarios, tuple(idle))
 
 
 def read_evaluation(path: str | Path) -> EvaluationFile:

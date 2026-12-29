@@ -6,7 +6,11 @@ A design records the decisions only (docs/design.md#design):
 * per core slot in use, its operating mode, the SIL it is provisioned to, and
   whether it runs certified partitioning;
 * per health scenario, the static order of the nodes on every core slot used
-  in that scenario. The binding of a node is the slot whose order holds it.
+  in that scenario. The binding of a node is the slot whose order holds it;
+* the core slot of every *idle* node, one that fires in no health scenario
+  (docs/design.md#idle-nodes), such as a cold spare whose takeover the loss
+  reactions never reach. No order holds it, but it is developed, stored and
+  placed like the others.
 
 Everything that follows from these decisions is left out and recomputed by
 whoever needs it: the binding as a map, the cards (fault containment regions)
@@ -48,7 +52,7 @@ MAX_SIL = 4
 
 _SCENARIO_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _REQUIRED_TOP_KEYS = ("format", "version", "patterns", "cores", "scenarios")
-_OPTIONAL_TOP_KEYS = ("problem",)
+_OPTIONAL_TOP_KEYS = ("problem", "idle")
 
 
 class DesignError(ValueError):
@@ -147,14 +151,17 @@ class Design:
     """An explicit design (see the module docstring).
 
     ``patterns`` maps every actor to its :class:`PatternChoice`; ``cores``
-    maps every slot that some scenario uses to its :class:`CoreConfig`;
-    ``scenarios`` maps every health scenario to the static order of each slot
-    it uses. ``problem`` names the problem the design was made for.
+    maps every slot in use to its :class:`CoreConfig`; ``scenarios`` maps
+    every health scenario to the static order of each slot it uses. ``problem``
+    names the problem the design was made for. ``idle`` maps a slot to the
+    nodes bound to it that fire in no scenario; they are kept sorted, since
+    their order means nothing.
     """
     patterns: Mapping[str, PatternChoice]
     cores: Mapping[int, CoreConfig]
     scenarios: Mapping[str, Mapping[int, Sequence[str]]]
     problem: str | None = None
+    idle: Mapping[int, Sequence[str]] = field(default_factory=dict)
     _bindings: Mapping[str, Mapping[str, int]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -164,6 +171,8 @@ class Design:
         set_(self, "scenarios", MappingProxyType({
             name: MappingProxyType({slot: tuple(order) for slot, order in orders.items()})
             for name, orders in dict(self.scenarios).items()}))
+        set_(self, "idle", MappingProxyType(
+            {slot: tuple(sorted(nodes)) for slot, nodes in dict(self.idle).items()}))
         set_(self, "_bindings", MappingProxyType(self._validate()))
 
     # ---- validation ------------------------------------------------------
@@ -212,6 +221,28 @@ class Design:
                     binding[node] = slot
                 used.add(slot)
             bindings[name] = MappingProxyType(binding)
+        idle: dict[str, int] = {}
+        for slot, nodes in self.idle.items():
+            where = f"idle, slot {slot!r}"
+            _slot(where, slot)
+            if slot not in self.cores:
+                raise DesignError(f"{where}: the slot has no entry in cores")
+            if not nodes:
+                raise DesignError(f"{where}: no node; leave the slot out")
+            for node in nodes:
+                app = split_node(node)[0]
+                if app not in apps:
+                    raise DesignError(f"{where}: node {node!r} belongs to application {app!r}, "
+                                      f"which has no actor in patterns")
+                if node in idle:
+                    raise DesignError(f"{where}: node {node!r} is already bound to slot "
+                                      f"{idle[node]}")
+                fires = [name for name, b in bindings.items() if node in b]
+                if fires:
+                    raise DesignError(f"{where}: node {node!r} is in a static order of scenario "
+                                      f"{fires[0]!r}, so it is not idle")
+                idle[node] = slot
+            used.add(slot)
         unused = sorted(set(self.cores) - used)
         if unused:
             raise DesignError(f"cores lists slots {unused}, which no scenario uses; a design "
@@ -227,8 +258,13 @@ class Design:
             raise KeyError(f"the design has no scenario {scenario!r}; it has "
                            f"{sorted(self.scenarios)}") from None
 
+    @property
+    def idle_binding(self) -> dict[str, int]:
+        """The slot of every idle node."""
+        return {node: slot for slot, nodes in self.idle.items() for node in nodes}
+
     def used_slots(self) -> frozenset[int]:
-        """The slots some scenario uses: the cores to buy."""
+        """The slots that hold a node: the cores to buy."""
         return frozenset(self.cores)
 
     # ---- JSON ------------------------------------------------------------
@@ -244,6 +280,9 @@ class Design:
         doc["scenarios"] = {name: [{"slot": s, "order": list(order)}
                                    for s, order in sorted(orders.items())]
                             for name, orders in sorted(self.scenarios.items())}
+        if self.idle:
+            doc["idle"] = [{"slot": s, "nodes": list(nodes)}
+                           for s, nodes in sorted(self.idle.items())]
         return doc
 
     def to_json(self) -> str:
@@ -355,4 +394,15 @@ def _from_dict(doc: object) -> Design:
             orders[slot] = _list(f"{where}.order", entry["order"])
         scenarios[name] = orders
 
-    return Design(patterns, cores, scenarios, problem=doc.get("problem"))
+    idle: dict[int, list[str]] = {}
+    for i, entry in enumerate(_list("idle", doc.get("idle", []))):
+        where = f"idle[{i}]"
+        entry = _object(where, entry, ("slot", "nodes"))
+        slot = _slot(where, entry["slot"])
+        if slot in idle:
+            raise DesignError(f"{where}: slot {slot} is listed twice")
+        idle[slot] = _list(f"{where}.nodes", entry["nodes"])
+        for node in idle[slot]:
+            split_node(node)
+
+    return Design(patterns, cores, scenarios, problem=doc.get("problem"), idle=idle)

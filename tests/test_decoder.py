@@ -38,7 +38,7 @@ import pytest
 from randdesigns import ExactBackend
 from safesadf.check.checker import Checker, Report
 from safesadf.decode import SCENARIO, Decoder, build_layout, decode, key_index, provision
-from safesadf.design import CoreConfig, Violation, split_node
+from safesadf.design import CoreConfig, PatternChoice, Violation, split_node
 from safesadf.evaluate.cost import NodeDemand, costs
 from safesadf.evaluate.evaluator import Evaluator
 from safesadf.model import (InputError, Problem, SafetySpec, SdfActor, SdfChannel, SdfGraph,
@@ -197,7 +197,7 @@ def test_layout_blocks(name: str, sizes: tuple[int, int, int]) -> None:
     sup = decoder.superposition
     choices = {} if sup is None else {f"{a.name}.{x}": ps for a in sup.applications
                                       for x, ps in a.applicable.items()}
-    assert {g.actor: g.options for g in layout.patterns} == \
+    assert {g.actor: tuple(c.pattern for c in g.options) for g in layout.patterns} == \
         {a: ps for a, ps in choices.items() if len(ps) > 1}
     assert [g.slot for g in layout.modes] == [s.index for s in problem.platform.slots
                                               if len(s.core_type.modes) > 1]
@@ -238,7 +238,7 @@ def test_layout_order_groups_each_actor_copy_with_its_components(name: str) -> N
 def test_layout_without_catalogue_fixes_every_pattern_to_none() -> None:
     problem, decoder, _ = instance("rosvall_all")
     assert decoder.layout.patterns == ()
-    assert set(decoder.layout.fixed.values()) == {"none"}
+    assert set(decoder.layout.fixed.values()) == {PatternChoice("none")}
     assert len(decoder.layout.fixed) == sum(len(g.actors) for g in problem.applications)
     with pytest.raises(ValueError, match="superposition"):
         build_layout(instance("rasta_nvp")[0])
@@ -268,7 +268,7 @@ def test_pattern_genes_pick_by_position(name: str) -> None:
                                                                           else ()):
                 genome = [rng.random() for _ in range(layout.size)]
                 genome[start + k] = key
-                assert decoder.decode(genome).design.patterns[gene.actor].pattern == \
+                assert decoder.decode(genome).design.patterns[gene.actor] == \
                     gene.options[i]
 
 
@@ -300,9 +300,9 @@ def reference_bindings(problem: Problem, decoder: Decoder, genome: list[float]) 
     assert problem.safety.allow_promotion
     layout = decoder.layout
     b = layout.blocks
-    choice = dict(layout.fixed)
+    choice = {a: c.pattern for a, c in layout.fixed.items()}
     for g, k in zip(layout.patterns, genome[b["pattern"]]):
-        choice[g.actor] = g.options[key_index(k, len(g.options))]
+        choice[g.actor] = g.options[key_index(k, len(g.options))].pattern
     slots = problem.platform.slots
     mode = {s.index: s.core_type.modes[0].name for s in slots}
     for g, k in zip(layout.modes, genome[b["mode"]]):
@@ -528,7 +528,8 @@ def test_lookahead_keeps_the_owner_where_its_checker_can_follow() -> None:
                       catalogue=load_catalogue(DATA / "patterns.yaml"))
     decoder = Decoder(problem)
     (gene,) = decoder.layout.patterns
-    assert gene.options == ("same_cpu_doer_checker", "low_sil_diverse_doer_checker")
+    assert gene.options == (PatternChoice("same_cpu_doer_checker"),
+                            PatternChoice("low_sil_diverse_doer_checker"))
     owner = [n.name for n in decoder.layout.nodes].index("app.x")
     for pattern, slot in ((0.25, 1), (0.75, 0)):    # DIVERSE: the checker on b, so x on a
         for key in (0.0, 0.3, 0.6, 1.0):
@@ -552,7 +553,8 @@ def test_broken_relation_and_missing_wcet_are_violations() -> None:
                       catalogue=load_catalogue(DATA / "patterns.yaml"))
     decoder = Decoder(problem)
     layout = decoder.layout
-    assert layout.patterns == () and layout.fixed == {"app.x": "low_sil_doer_checker"}
+    assert layout.patterns == ()
+    assert layout.fixed == {"app.x": PatternChoice("low_sil_doer_checker")}
     binding, mode = layout.blocks["binding"].start, layout.blocks["mode"].start
     genome = [0.5] * layout.size
     genome[mode] = 0.0                                          # b slow

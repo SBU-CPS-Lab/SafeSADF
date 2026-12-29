@@ -513,13 +513,13 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
 def health_model(problem: Problem, design: Design, superposition: Superposition | None = None,
                  hypothesis: str = SINGLE_FAULT) -> HealthModel:
     """The health scenarios of a design (:func:`compose` with the design's
-    binding).
+    binding, idle nodes included).
 
     A node keeps its core slot in every health scenario that binds it:
     recovery bindings, which move nodes after a loss, are not supported yet,
     and a design with one raises :class:`~safesadf.design.DesignMismatch`.
     """
-    binding: dict[str, int] = {}
+    binding: dict[str, int] = design.idle_binding
     for name in sorted(design.scenarios):
         for node, slot in design.binding(name).items():
             if binding.setdefault(node, slot) != slot:

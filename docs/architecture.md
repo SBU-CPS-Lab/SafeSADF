@@ -56,22 +56,24 @@ here but not written.
 | `model/fsmsadf_input.py` | SDF3's FSM-SADF files: the whole file (`read_fsmsadf`, `FsmSadfFile.to_model` for analysis; free initial tokens kept) and applications with scenarios of their own (`ScenarioApplication`: a graph per scenario, the state machine over the scenarios) | done |
 | `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability; for an application with scenarios, those admissible in every graph that holds the actor), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy; one superposition per scenario graph | done |
 | `patterns/modes.py` | composition of pattern modes into health scenarios: fault units, lost roles, matching reactions and loss reactions, nominal, takeover and post-fault scenarios with their firing nodes, services and the applications that lose the output of the iteration of the fault; output nodes per application; the state machine of the fault hypothesis and its product with the applications' machines (combined scenarios `<health>__<application scenario>`); static orders per scenario from base orders | done (no recovery bindings) |
-| `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario) and its canonical, versioned JSON form; structural validation; the types that decoder and evaluator share (`DesignMismatch`, `Violation`) | done |
-| `decode/layout.py` | genome layout: pattern, binding, priority and core-mode blocks of random keys, bounds, gene names, placement order of the nodes | done (static designs; applications with scenarios refused) |
-| `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling, violations | done (static designs) |
+| `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario; the slots of idle nodes) and its canonical, versioned JSON form; structural validation; the types that decoder and evaluator share (`DesignMismatch`, `Violation`) | done |
+| `decode/layout.py` | genome layout: pattern, binding, priority and core-mode blocks of random keys, bounds, gene names, placement order of the nodes; the pattern gene picks a pattern and its variant | done (applications with scenarios refused) |
+| `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling, health scenarios and idle nodes, violations | done (no recovery bindings) |
 | `decode/provision.py` | SIL provisioning of a core: promotion versus partitioning | done |
 | `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking; merging the graphs of applications that share cores; one model per group of applications for a mapped design with one or more scenarios (each taking the graph of its application scenario), its state machine restricted to the group | done |
 | `model/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks (used by `decode` and `evaluate`) | done |
 | `evaluate/backend.py` | analysis interface and its exceptions | done |
 | `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer (with output actors and scenario sequences); analysis by the SDF3 command-line tools | done (throughput, latency) |
+| `evaluate/cache.py` | `CachingBackend`: answers of an analysis back end, kept by the canonical content of the analysed model | done |
 | `evaluate/evaluator.py` | timing of a model (guaranteed throughput, period per scenario); evaluation of a static design against its problem: period per application (applications that share cores grouped), costs, memory, violations; the evaluation file | done (static designs) |
 | `evaluate/cost.py` | cost terms (hardware, development, partitioning, patterns, promotion), implemented SIL by rule 2 | done |
 | `evaluate/timing.py` | per-mode timing of a design with health scenarios: checks against the composition, guaranteed throughput per group, period per health mode (the region of its scenarios), takeover latency per application and fault unit (alternation over application scenarios), violations of the per-mode bounds and process safety times | done |
-| `evaluate/analysis.py` | analysis of one design with health scenarios: timing, costs and memory over the nodes bound in some scenario, risk; the evaluation file with mode periods, latencies and the risk figure | done |
+| `evaluate/analysis.py` | analysis of one design with health scenarios: timing, costs and memory over the bound nodes, idle ones included, risk; the evaluation file with mode periods, latencies and the risk figure | done |
 | `evaluate/risk.py` | risk figure: a Markov chain per application over the health modes (failure rates per fault unit, coverage, common cause, takeover latency against the process safety time, optional repair and proof tests), PFH over the mission time | done |
-| `search/objectives.py` | metrics that can be objectives, the constraint vector (one entry per kind of violation, normalised), `Outcome`, design digest | done (static designs) |
+| `search/objectives.py` | metrics that can be objectives, the constraint vector (one entry per kind of violation, normalised), `Outcome`, design digest | done |
 | `search/operators.py` | block crossover (actor units, priority and mode genes), block mutation with join, duplicates by decoded design | done |
 | `search/problem.py` | `Worker` (decode and evaluate one genome), `SearchProblem` (the pymoo problem: per-run cache by design digest, process pool) | done |
+| `search/exhaustive.py` | every design of a tiny problem, its exact front and result files | done |
 | `search/run.py` | seeded NSGA-II runs: reported front, re-evaluation and checker of every reported design, result files | done |
 | `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, per-scenario period, deadlock, latency of a scenario sequence against a reference period; plain-data input | done |
 | `check/inputs.py`, `check/files.py` | the checker's own readers of the problem file and every input format (templates with modes, fault units, loss reactions, per-mode bounds, FSM-SADF applications), of the design file and of the evaluation file | done |
@@ -147,6 +149,10 @@ ScenarioSequence.regex() -> "repeat*,a,(b+c).forever@", .scenarios
 # exceptions: AnalysisError > Deadlock, InconsistentModel, AnalysisTimeout, ToolNotFound,
 #             LatencyUndefined
 
+# evaluate/cache.py (docs/design.md#cache-of-analysis-results)
+CachingBackend(backend).hits, .misses                    # an AnalysisBackend; one question, one analysis
+canonical(model) -> (FsmSadf, {scenario: new name})
+
 # evaluate/evaluator.py
 Evaluator(backend=None).timing(model) -> Timing(throughput, period: Mapping[str, float])
 Evaluator.evaluate(problem, design, superposition=None)          # static designs (one health scenario)
@@ -178,7 +184,7 @@ latency_queries(health, group: GroupModel) -> (LatencyQuery(application, model, 
 # evaluate/analysis.py (docs/design.md#analysis-of-a-design)
 analyse(problem, design, backend=None, superposition=None, latency=True, with_risk=True)
     -> Analysis(problem, timing: ModeTiming, costs: Costs | None, memory, violations, risk)
-Analysis.feasible, .to_dict(), .to_json(), .save(path)   # the evaluation file with
+Analysis.worst_period, .feasible, .to_dict(), .to_json(), .save(path)   # the evaluation file with
                                                          # mode_periods, latency and risk
 
 # evaluate/risk.py (docs/design.md#risk-figure)
@@ -188,6 +194,7 @@ AppRisk(application, pfh, unsafe, safe, chain: Chain)             # unsafe, safe
 risk_chain(problem, health, app, rates: {unit: float}, late=(), params: RiskSpec | None = None)
     -> Chain(states, rates: {(from, to): float}, initial, tests: {state: state}, test_interval)
 Chain.rate(a, b), .generator(), .distribution(t) -> {state: probability}
+risk_obstacle(problem) -> str | None                      # why the figure is undefined for the problem
 unit_rates(problem, health) -> {unit: float}; ccf_groups(problem, health) -> (frozenset, ...)
 drives_output(problem, health, app.node) -> bool
 # states: nominal, post_<unit>, latent_<unit>, safe, unsafe
@@ -204,10 +211,13 @@ Decoder.layout -> Layout; Decoder.decode(genome) -> Decoded(design, violations)
 decode(problem, genome, superposition=None) -> Decoded # a Decoder for one genome
 # genome: a sequence of layout.size reals in [0, 1]; ValueError otherwise; never fails within bounds
 Layout(patterns: (PatternGene(actor, options), ...), nodes: (NodeSlot, ...),
-       modes: (ModeGene(slot, modes), ...), fixed: {actor: pattern})
+       modes: (ModeGene(slot, modes), ...), fixed: {actor: PatternChoice}, notes)
+# options: (PatternChoice(pattern, variant), ...); Layout.alleles() -> {actor: options}
 Layout.size, .lower, .upper, .blocks: {"pattern"|"binding"|"priority"|"mode": slice}, .names, .actors
 NodeSlot(name, app, node, parent, owner, copy, key, task_type, required, baseline, patterns, group)
 build_layout(problem, superposition=None) -> Layout; key_index(key, n) -> int   # floor(key * n), capped
+Decoder.placement(alleles, mode), .dependencies(alleles, active), .assemble(alleles, mode, orders)
+                                                       # the decoder's steps, used by the enumeration
 provision(problem, slot, mode, demands) -> CoreConfig  # rule 2; promotion versus partitioning
 SCENARIO = "nominal"                                   # the health scenario of a static design
 
@@ -318,22 +328,33 @@ scenario_orders(model, base: {slot: (app.copy, ...)}) -> {scenario: {slot: (app.
 
 # search/ (docs/design.md#search)
 Settings(evaluations=10000, pop_size=100, seed=1, objectives=("total_cost", "period"),
-         workers=1, crossover=0.9, mutation={block: rate}, sigma=0.1, join=0.5)
+         workers=1, crossover=0.9, mutation={block: rate}, sigma=0.1, join=0.5,
+         analysis_cache=True)
 run(problem_path, settings=Settings(), out=None, backend=None, check=True) -> RunResult
 RunResult(settings, problem, front: (FrontMember, ...), evaluations, analysed, feasible,
           seconds, out).best(objective), .checked
-FrontMember(rank, digest, evaluation, objectives, design: Design, figures: Evaluation, check_ok)
-SearchProblem(problem_path | Problem, objectives, backend=None, workers=1)   # pymoo Problem;
+FrontMember(rank, digest, evaluation, objectives, design: Design,
+            figures: Evaluation | Analysis, check_ok)
+SearchProblem(problem_path | Problem, objectives, backend=None, workers=1, analysis_cache=True)   # pymoo;
     .cache: {digest: Outcome}, .genome: {digest: genome}, .log: [LogEntry], .digests(X), .close()
-Worker(problem, objectives, backend=None).decode(g), .evaluate(decoded), .outcome(g) -> Outcome
+Worker(problem, objectives, backend=None, analysis_cache=True).decode(g),
+    .evaluate(decoded, full=False), .rate(decoded) -> Outcome, .outcome(g) -> Outcome
 Outcome(digest, objectives, constraints, violations, evaluated).feasible, .violation
-METRICS: {name: (Evaluation, Design) -> float}; CONSTRAINTS = (placement, promotion, wcet, period, memory)
+METRICS: {name: (Evaluation | Analysis, Design) -> float}   # total_cost, period, pfh, ...
+CONSTRAINTS = (placement, promotion, wcet, period, memory, mode_period, latency)
+check_metrics(problem, names)                         # InputError when an objective lacks its inputs
+enumerate_designs(problem | Decoder, symmetry=True) -> Iterator[Design]
+exhaustive(problem_path, objectives, out=None, keep="front" | "all", symmetry=True, workers=1,
+           backend=None, check=True, analysis_cache=True, limit=200000) -> ExhaustiveResult
+ExhaustiveResult(problem, objectives, symmetry, designs, feasible,
+                 members: (ExhaustiveMember, ...), out).front, .checked   # LimitExceeded beyond limit
 constraint_vector(problem, decoder_violations, evaluation) -> tuple[float, ...]
 BlockCrossover(layout, prob, swap=0.5), BlockMutation(layout, rates, sigma, join),
 DesignDuplicates(keys), crossover_units(layout), non_dominated(points) -> [index]
 # backend: a picklable callable without arguments returning an AnalysisBackend; None: SDF3
 safesadf search PROBLEM --out DIR [--seeds 1-10] [--evaluations N] [--pop-size N]
                 [--objectives a,b] [--workers N] [--mutation BLOCK=R] [--join P] [--no-check]
+                [--no-analysis-cache]
 safesadf analyse PROBLEM DESIGN [--evaluation OUT] [--json OUT] [--check] [--no-latency]
                  [--no-risk]                     # exit status 0, 1 (violation, check), 2 (input)
 ```
@@ -341,7 +362,7 @@ safesadf analyse PROBLEM DESIGN [--evaluation OUT] [--json OUT] [--check] [--no-
 Planned:
 
 ```python
-Decoder with variants and recovery bindings                          # pattern gene over variants; recovery block
+Decoder with recovery bindings                                     # recovery block
 Decoder and search over applications with scenarios                # genome per application scenario
 search with other algorithms and constraint handling (experiment switches)
 ```
@@ -350,12 +371,12 @@ search with other algorithms and constraint handling (experiment switches)
 
 Fixed length; one block per kind of decision; every gene a random key in
 [0, 1] that picks entry `⌊k·n⌋` of its list ([design.md](design.md#genome)).
-Implemented: the first four blocks, for static designs.
+Implemented: the first four blocks.
 
 | Block | Gene | Decoding |
 |---|---|---|
-| Pattern | one per actor with more than one admissible pattern (later: pattern and variant, such as hot, warm or cold standby) | the pattern; activates its component slots |
-| Binding | one per node of the unfolded superposed graph (firing copy of an actor or a component slot), active or not | index into the node's candidates: the slots, in slot order, whose type can be certified to the node's SIL and has a WCET entry in the slot's mode, that meet the placement relations with the nodes placed before it, and after which the rest of its group can still be placed |
+| Pattern | one per actor with more than one allele (admissible pattern with one of its variants, such as hot, warm or cold standby) | the pattern and variant; activates the pattern's component slots |
+| Binding | one per node of the unfolded superposed graph (firing copy of an actor or a component slot), active or not | index into the node's candidates: the slots, in slot order, whose type can be certified to the node's SIL and has, in the slot's mode, a WCET entry for every key the node takes in the chosen variant, that meet the placement relations with the nodes placed before it, and after which the rest of its group can still be placed |
 | Priority | one per node | static order per core by priority-driven list scheduling, which cannot deadlock |
 | Core mode | one per core slot of a type with more than one operating mode | the mode (execution-time factor and price) of the core |
 | Recovery (planned) | per fault unit, for the nodes on that unit | the same decoding on the surviving cores |
@@ -373,7 +394,8 @@ dominance ([design.md](design.md#search)).
 A design (`design.py`) records, per actor, the pattern and its variant; per
 health scenario, the static order of the nodes on every core slot it uses,
 from which the binding follows; per core slot in use, its mode, provisioned
-SIL and partitioning. The platform (bought cards and cores), the implemented
+SIL and partitioning; and the slot of every node that fires in no scenario.
+The platform (bought cards and cores), the implemented
 SILs, execution times and the scenario state machine follow from these and
 are not stored ([design.md](design.md#design)). The JSON form of a design
 ([inputs.md](inputs.md#design-file)) is the interface between search and

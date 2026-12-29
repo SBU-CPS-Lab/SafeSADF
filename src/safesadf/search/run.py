@@ -23,8 +23,9 @@ from pymoo.operators.sampling.rnd import FloatRandomSampling
 from pymoo.optimize import minimize
 
 from safesadf.design import Design
-from safesadf.evaluate.evaluator import Evaluation
-from safesadf.search.objectives import CONSTRAINTS, DEFAULT_OBJECTIVES, Outcome, metric_names
+from safesadf.evaluate.cost import Costs
+from safesadf.search.objectives import (CONSTRAINTS, DEFAULT_OBJECTIVES, Figures, Outcome,
+                                        metric_names)
 from safesadf.search.operators import (DEFAULT_MUTATION, BlockCrossover, BlockMutation,
                                        DesignDuplicates)
 from safesadf.search.problem import BackendFactory, SearchProblem
@@ -33,6 +34,8 @@ __all__ = ["FrontMember", "RunResult", "Settings", "non_dominated", "run"]
 
 RUN_FORMAT = "safesadf-search-run"
 RUN_VERSION = 1
+COST_COLUMNS = ("hardware_cost", "development_cost", "partitioning_cost", "pattern_cost",
+                "promotion_cost")
 
 
 @dataclass(frozen=True)
@@ -41,7 +44,8 @@ class Settings:
 
     ``evaluations`` is the budget: genomes evaluated, a design evaluated
     before in the same run included. The run stops at the end of the first
-    generation that reaches it.
+    generation that reaches it. ``analysis_cache`` saves time and changes no
+    result (docs/design.md#cache-of-analysis-results).
     """
     evaluations: int = 10_000
     pop_size: int = 50
@@ -52,6 +56,7 @@ class Settings:
     mutation: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_MUTATION))
     sigma: float = 0.1
     join: float = 0.5
+    analysis_cache: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "objectives", metric_names(self.objectives))
@@ -77,7 +82,7 @@ class FrontMember:
     evaluation: int
     objectives: tuple[float, ...]
     design: Design
-    figures: Evaluation
+    figures: Figures
     check_ok: bool | None = None
 
 
@@ -138,7 +143,7 @@ def run(problem: str | Path, settings: Settings = Settings(), out: str | Path | 
     s = settings
     started = datetime.now(UTC)
     t0 = time.perf_counter()
-    with SearchProblem(problem, s.objectives, backend, s.workers) as sp:
+    with SearchProblem(problem, s.objectives, backend, s.workers, s.analysis_cache) as sp:
         minimize(sp, _algorithm(sp, s), ("n_eval", s.evaluations), seed=s.seed,
                  copy_algorithm=False, verbose=False)
         front = _front(sp)
@@ -162,7 +167,7 @@ def _front(sp: SearchProblem) -> tuple[FrontMember, ...]:
     for rank, i in enumerate(non_dominated(points)):
         d = feasible[i]
         decoded = sp.worker.decode(sp.genome[d])
-        figures = sp.worker.evaluate(decoded)
+        figures = sp.worker.evaluate(decoded, full=True)
         again = sp.worker.judge(decoded, figures)
         if again.digest != d or again.objectives != sp.cache[d].objectives:
             raise AssertionError(f"design {d[:12]} gave different figures when evaluated again: "
@@ -225,14 +230,19 @@ def _write_front(path: Path, result: RunResult) -> None:
     with path.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["rank", "digest", "evaluation", *result.settings.objectives,
-                    "hardware_cost", "development_cost", "partitioning_cost", "pattern_cost",
-                    "promotion_cost", "cores", "check", "design"])
+                    *COST_COLUMNS, "cores", "check", "design"])
         for m in result.front:
             c = m.figures.costs
             verdict = {None: "", True: "ok", False: "failed"}[m.check_ok]
             w.writerow([m.rank, m.digest, m.evaluation, *map(_number, m.objectives),
-                        c.hardware, c.development, c.partitioning, c.patterns, c.promotion,
+                        *cost_terms(c),
                         len(m.design.used_slots()), verdict, f"front/{m.rank}.design.json"])
+
+
+def cost_terms(c: Costs | None) -> list:
+    """The cost columns of a result table, empty without a cost model."""
+    return [""] * len(COST_COLUMNS) if c is None else \
+        [c.hardware, c.development, c.partitioning, c.patterns, c.promotion]
 
 
 def _version(package: str) -> str | None:
@@ -245,7 +255,7 @@ def _version(package: str) -> str | None:
 def _write_run(path: Path, result: RunResult, problem_path: Path, started: datetime,
                sp: SearchProblem, backend: BackendFactory | None) -> None:
     s = result.settings
-    analyser = type(sp.worker.evaluator.backend)
+    analyser = type(sp.worker.kernel)
     doc = {
         "format": RUN_FORMAT, "version": RUN_VERSION,
         "problem": {"file": str(problem_path), "name": result.problem},
