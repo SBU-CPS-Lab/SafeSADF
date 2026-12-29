@@ -55,7 +55,13 @@ def enumerate_designs(problem: Problem | Decoder, symmetry: bool = True) -> Iter
     count as one, and the one that opens cards and cores in index order is
     given. All of a class have the same figures. Without it, every member is
     given.
+
+    Raises :class:`~safesadf.model.errors.InputError` when an application has
+    scenarios of its own: their orders would have to be enumerated per
+    combination of the scenarios.
     """
+    (problem.problem if isinstance(problem, Decoder) else problem).require_static(
+        "the exhaustive enumeration")
     decoder = problem if isinstance(problem, Decoder) else Decoder(problem)
     seen: set[str] = set()
     alleles = decoder.layout.alleles()
@@ -76,8 +82,8 @@ def enumerate_designs(problem: Problem | Decoder, symmetry: bool = True) -> Iter
                 named = {s: [decoder.layout.nodes[i].name for i in o]
                          for s, o in sorted(orders.items())}
                 if decoder.problem.modal and health is None:
-                    health = decoder.health(choice, named)
-                design = decoder.assemble(choice, mode, named, health)
+                    health = decoder.health(choice, {n: s for s, o in named.items() for n in o})
+                design = decoder.assemble(choice, mode, {(): named}, health)
                 # orders that differ only between nodes that never fire
                 # together give one design
                 key = digest(design)

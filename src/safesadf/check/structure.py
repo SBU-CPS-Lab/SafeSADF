@@ -93,9 +93,10 @@ class Active:
     repetition: Mapping[str, int]
     firings: Mapping[str, Firing]
     edges: tuple[Edge, ...]
+    several: frozenset[str] = frozenset()
 
     def copy_name(self, node: str, k: int) -> str:
-        return copy_name(node, k, self.repetition[node])
+        return copy_name(node, k, self.repetition[node], self.several)
 
 
 # ---------------------------------------------------------------------------
@@ -127,11 +128,15 @@ def repetition(nodes: list[str], channels: list[Edge]) -> dict[str, int]:
     return {n: whole[n] // g for n in nodes}
 
 
-def copy_name(node: str, k: int, q: int) -> str:
-    return node if q == 1 else f"{node}__{k}"
+def copy_name(node: str, k: int, q: int, several: frozenset[str] = frozenset()) -> str:
+    """The name of copy ``k`` of a node that fires ``q`` times. The nodes in
+    ``several`` fire more than once in some scenario of their application;
+    their copies carry the index in every scenario."""
+    return node if q == 1 and node not in several else f"{node}__{k}"
 
 
-def unfold(channels: tuple[Edge, ...], q: Mapping[str, int]) -> tuple[Edge, ...]:
+def unfold(channels: tuple[Edge, ...], q: Mapping[str, int],
+           several: frozenset[str] = frozenset()) -> tuple[Edge, ...]:
     """The edges between firing copies, traced from the consumer.
 
     Copy ``j`` of the destination takes the stream positions
@@ -150,8 +155,8 @@ def unfold(channels: tuple[Edge, ...], q: Mapping[str, int]) -> tuple[Edge, ...]
                 s = j * c.cons + i - c.tokens
                 back = -(s // per_iteration)
                 producer = (s % per_iteration) // c.prod
-                out.append(Edge(copy_name(c.src, producer, q[c.src]),
-                                copy_name(c.dst, j, q[c.dst]), 1, 1, back,
+                out.append(Edge(copy_name(c.src, producer, q[c.src], several),
+                                copy_name(c.dst, j, q[c.dst], several), 1, 1, back,
                                 f"{c.name}/{j}.{i}"))
     return tuple(out)
 
@@ -182,7 +187,10 @@ class Patterns:
         self._admissible: dict[tuple[str, str], tuple[str, ...]] = {}
         self._why: dict[tuple[str, str, str], str] = {}
         self._slots: dict[tuple[str, str], dict[tuple[str, str], int]] = {}
+        self._several: dict[str, set[str]] = {}
         for app in problem.apps:
+            self._several[app.name] = {actor for _, g in app.graphs
+                                       for actor, n in _firings(g).items() if n > 1}
             names = {a.name for a in app.actors}
             for a in app.actors:
                 ok = self._common(app, a.name)
@@ -366,10 +374,20 @@ class Patterns:
                                           self.node(app.name, a.name, pat.id, y),
                                           pl.relation, a.name, pat.id))
         q = repetition(list(nodes), channels)
-        firings = {copy_name(n, k, q[n]): Firing(copy_name(n, k, q[n]), node, k)
-                   for n, node in nodes.items() for k in range(q[n])}
-        return Active(app.name, nodes, tuple(channels), tuple(pairs), q, firings,
-                      unfold(tuple(channels), q))
+        # a component fires as often as its owner, in every scenario
+        several = frozenset(n for n, node in nodes.items()
+                            if node.owner in self._several[app.name])
+        names = [(copy_name(n, k, q[n], several), node, k)
+                 for n, node in nodes.items() for k in range(q[n])]
+        return Active(app.name, nodes, tuple(channels), tuple(pairs), q,
+                      {name: Firing(name, node, k) for name, node, k in names},
+                      unfold(tuple(channels), q, several), several)
+
+
+def _firings(g: App) -> dict[str, int]:
+    """How often every actor of an application graph fires per iteration."""
+    return repetition([a.name for a in g.actors],
+                      [Edge(c.src, c.dst, c.prod, c.cons, c.tokens, c.name) for c in g.channels])
 
 
 def slot_name(actor: str, k: int) -> str:

@@ -58,6 +58,7 @@ python3 -m venv .venv
 .venv/bin/pytest tests/test_check.py         # independent checker
 .venv/bin/pytest tests/test_decoder.py       # genome layout and decoder (about 2 minutes)
 SAFESADF_DECODER_GENOMES=500 .venv/bin/pytest tests/test_decoder.py   # fewer random genomes
+.venv/bin/pytest tests/test_decoder_scenarios.py   # decoder and search over applications with scenarios (about 7 minutes)
 .venv/bin/pytest tests/test_search.py        # search (about 25 minutes, 22 of them in the exit test)
 .venv/bin/pytest tests/test_exhaustive.py    # variants, analysis cache, search against the exact front (about 2.5 minutes)
 SAFESADF_SEARCH_SEEDS=2 .venv/bin/pytest tests/test_search.py   # fewer seeds in the exit test
@@ -68,6 +69,10 @@ each design with the independent checker; `SAFESADF_DECODER_GENOMES` sets a
 smaller count for routine runs. `tests/test_search.py` runs the search ten
 times on each of two instances with 30,000 evaluations each;
 `SAFESADF_SEARCH_SEEDS` sets fewer seeds for routine runs.
+`tests/test_decoder_scenarios.py` decodes `SAFESADF_DECODER_GENOMES` genomes on
+the case study and `SAFESADF_MP3_GENOMES` (default 200) on a problem that it
+generates from SDF3's `mp3decoder`, in `SAFESADF_TEST_WORKERS` processes
+(default: one per CPU, at most 8).
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
 
@@ -534,6 +539,17 @@ and failure rates ([inputs.md](inputs.md#risk-parameters)):
 ```bash
 .venv/bin/safesadf search data/risk/chain.yaml --out runs/risk \
     --objectives total_cost,period,pfh --evaluations 3000 --workers 8
+```
+
+Applications with scenarios of their own are searched in the same way. All
+their scenarios share the binding, and each combination of them has static
+orders of its own
+([design.md](design.md#genome-of-an-application-with-scenarios)):
+
+```bash
+.venv/bin/safesadf search data/case_study/case_study.yaml --out runs/case_study \
+    --evaluations 2000 --workers 8
+# seed 1: 2000 evaluations, 1903 designs, 1876 feasible; front 4 (4 of 4 pass the checker); best total_cost 4664, period 25; 82.6 s -> runs/case_study
 ```
 
 ### Evaluating every design of a tiny problem

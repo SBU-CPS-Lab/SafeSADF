@@ -140,9 +140,10 @@ def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = 
     found_costs = None
     if problem.cost_model is not None:
         demands = []
+        parent = {copy: node for node, copies in health.copies.items() for copy in copies}
         for node, slot in binding.items():
             app = split_node(node)[0]
-            owner = health.roles[_parent(health, node)].actor
+            owner = health.roles[parent[node]].actor
             demands.append(NodeDemand(node, slot, problem.required_sil(app, split_node(owner)[1]),
                                       baseline[node]))
         found_costs = costs(problem, design.cores, demands,
@@ -150,13 +151,6 @@ def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = 
     found_risk = risk(problem, design, timing, backend, superposition) if with_risk else None
     return Analysis(problem.name, timing, found_costs,
                     {s: (u, c) for s, (u, c) in memory.items()}, tuple(violations), found_risk)
-
-
-def _parent(health: HealthModel, copy: str) -> str:
-    for node, copies in health.copies.items():
-        if copy in copies:
-            return node
-    raise KeyError(f"{copy} is a copy of no node")
 
 
 def _node_figures(problem: Problem, health: HealthModel

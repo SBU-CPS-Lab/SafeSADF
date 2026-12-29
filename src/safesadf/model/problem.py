@@ -100,13 +100,14 @@ class Problem:
             p.has_modes for p in self.catalogue.patterns))
 
     def require_static(self, what: str) -> None:
-        """Raise :class:`InputError` when an application has scenarios: the
-        static decoder, evaluator and search handle SDF applications only."""
+        """Raise :class:`InputError` when an application has scenarios of its
+        own: ``what`` (the static evaluator, the exhaustive enumeration)
+        handles SDF applications only."""
         names = [a.name for a in self.applications if isinstance(a, ScenarioApplication)]
         if names:
             raise InputError(f"{what} handles SDF applications only; {names} have scenarios of "
-                             f"their own. Analyse a design of this problem with "
-                             f"`safesadf analyse`")
+                             f"their own. Use `safesadf analyse` for a design of this problem "
+                             f"and `safesadf search` to search it")
 
     def required_sil(self, app: str, actor: str) -> int:
         """The SIL the safety specification requires of an actor: its entry

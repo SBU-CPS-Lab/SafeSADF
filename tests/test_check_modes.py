@@ -380,9 +380,3 @@ def test_safesadf_analyse_exit_status(tmp_path: Path, capsys) -> None:
     assert main(["analyse", str(work / "case_study.yaml"), str(work / "uav.design.json"),
                  "--no-risk"]) == 1
     assert "latency uav on loss of f2" in capsys.readouterr().out
-
-
-def test_search_refuses_applications_with_scenarios(tmp_path: Path, capsys) -> None:
-    status = main(["search", str(CASE / "case_study.yaml"), "--out", str(tmp_path / "out"),
-                   "--evaluations", "10", "--pop-size", "4", "--quiet"])
-    assert status == 2 and "safesadf analyse" in capsys.readouterr().err

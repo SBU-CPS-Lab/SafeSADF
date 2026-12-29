@@ -20,7 +20,7 @@ is produced by copy ``k // p`` of the source and consumed by copy
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -128,6 +128,14 @@ def node_name(actor: str, copy_index: int, repetitions: int) -> str:
     return actor if repetitions == 1 else f"{actor}__{copy_index}"
 
 
+def indexed_actors(graphs: Iterable[SdfGraph]) -> frozenset[str]:
+    """The actors that fire more than once per iteration in some of
+    ``graphs``, the scenario graphs of one application. Their copies are named
+    by index in every scenario, so that a copy keeps its name where the actor
+    fires once (docs/design.md#sdf-to-hsdf-unfolding)."""
+    return frozenset(a for g in graphs for a, n in g.repetition_vector().items() if n > 1)
+
+
 def edge_name(channel: str, index: int, per_iteration: int) -> str:
     """``channel`` when it carries one token per iteration, else ``channel__<k>``."""
     return channel if per_iteration == 1 else f"{channel}__{index}"
@@ -142,8 +150,11 @@ def _check_unreserved(kind: str, name: str, graph: str) -> None:
                          f"contains '__'; these are reserved for generated names")
 
 
-def unfold(g: SdfGraph) -> HsdfGraph:
+def unfold(g: SdfGraph, indexed: Collection[str] = frozenset()) -> HsdfGraph:
     """Unfold an SDF graph into its HSDF graph with provenance.
+
+    The copies of the actors in ``indexed`` are named ``actor__<copy>`` even
+    when the actor fires once (:func:`indexed_actors`).
 
     Raises :class:`InputError` for an inconsistent or disconnected graph (from
     the repetition vector) and for names reserved for generated elements.
@@ -156,7 +167,10 @@ def unfold(g: SdfGraph) -> HsdfGraph:
         _check_unreserved("channel", c.name, g.name)
     q = g.repetition_vector()
 
-    nodes = [HsdfNode(node_name(a.name, k, q[a.name]), a.name, k, a.type,
+    def copy(actor: str, k: int) -> str:
+        return f"{actor}__{k}" if actor in indexed else node_name(actor, k, q[actor])
+
+    nodes = [HsdfNode(copy(a.name, k), a.name, k, a.type,
                       a.exec_time, a.state_size)
              for a in g.actors for k in range(q[a.name])]
 
@@ -171,8 +185,8 @@ def unfold(g: SdfGraph) -> HsdfGraph:
             dst_copy = ((k + c.initial_tokens) % total) // c.cons
             edges.append(HsdfEdge(
                 name=edge_name(c.name, k, total),
-                src=node_name(c.src, src_copy, q[c.src]),
-                dst=node_name(c.dst, dst_copy, q[c.dst]),
+                src=copy(c.src, src_copy),
+                dst=copy(c.dst, dst_copy),
                 tokens=(k + c.initial_tokens) // total,
                 channel=c.name, index=k, token_size=c.token_size))
 

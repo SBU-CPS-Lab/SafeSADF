@@ -33,7 +33,7 @@ Differences from SafeDSE:
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -300,12 +300,14 @@ def mode_keys(problem: Problem, app: str, actor: str, pattern: Pattern, variant:
 
 
 def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
-                       faults: frozenset[str], scenario: str | None = None,
+                       faults: frozenset[str], scenario: str | Collection[str] | None = None,
                        variant: str | None = None) -> str | None:
     """Why the pattern cannot be placed for this actor on the platform, or
     ``None`` when it can. With ``variant``, a role's core needs an entry for
     every key of :func:`mode_keys`, in one mode; without it, for the role's
-    own key.
+    own key. With a collection of scenarios of the application, one placement
+    must serve them all, because they share the binding: a role's core needs
+    an entry for its keys in each of them.
 
     Every role must go to a core slot whose type can be certified to the
     actor's required SIL and has a WCET entry for the role's key in some mode,
@@ -321,11 +323,14 @@ def placement_obstacle(problem: Problem, app: str, actor: str, pattern: Pattern,
     not used yet.
     """
     need = problem.required_sil(app, actor)
-    if variant is None:
-        keys = {r: frozenset((k,))
-                for r, k in role_keys(problem, app, actor, pattern, scenario).items()}
-    else:
-        keys = mode_keys(problem, app, actor, pattern, variant, scenario)
+    keys: dict[str, frozenset[str]] = {r: frozenset() for r in pattern.roles}
+    for s in (scenario,) if scenario is None or isinstance(scenario, str) else scenario:
+        if variant is None:
+            found = {r: frozenset((k,))
+                     for r, k in role_keys(problem, app, actor, pattern, s).items()}
+        else:
+            found = mode_keys(problem, app, actor, pattern, variant, s)
+        keys = {r: keys[r] | found[r] for r in keys}
     wcet = problem.wcet
     slots = problem.platform.slots
 

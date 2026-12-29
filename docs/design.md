@@ -51,6 +51,8 @@ Contents
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
   - [Genome](#genome)
+  - [Genome of an application with scenarios](#genome-of-an-application-with-scenarios)
+  - [Static orders per combination](#static-orders-per-combination)
   - [Variants of a pattern](#variants-of-a-pattern)
   - [Placement](#placement)
   - [Interchangeable core slots](#interchangeable-core-slots)
@@ -157,11 +159,15 @@ The health machine is composed with each application's own state machine by
 a synchronous product (`product`). Every machine switches at the same
 iteration boundary ([below](#switching-at-iteration-boundaries)), and only
 the states reachable from the initial ones are kept. A product state is named
-by its components joined with `__`, leaving out machines with one state. An
-SDF application has a one-state machine, so the health scenarios keep their
-names. Applications with scenarios of their own
-([below](#applications-with-scenarios)) make every health mode a family of
-combined scenarios such as `post_f1__hi`.
+by the health mode and the scenario of every application that has scenarios
+of its own, joined with `__`. An SDF application has a one-state machine that
+is never named, so the health scenarios keep their names. Applications with
+scenarios of their own ([below](#applications-with-scenarios)) make every
+health mode a family of combined scenarios such as `post_f1__hi`. The health
+mode is named even when it is the only one (every fault stops the
+application): `nominal__hi`, not `hi`. Otherwise the names of a design's
+scenarios would change with its binding, and a name would not tell whether
+its first part is a health mode.
 
 **Validation.** The duplex and the doer/checker of
 `data/patterns_modes.yaml` give exactly the values of the hand-built examples
@@ -319,9 +325,13 @@ scenario only, but a protected function that loses its protection in some
 mode has no safety argument in that mode, and node names would differ
 between scenarios, which the fixed binding forbids.
 
-The decoder and the search refuse problems with such applications
-(`Problem.require_static`, an input error that names `safesadf analyse`):
-their genome has one block per scenario graph, which is the next step.
+The decoder and the search take such applications with one genome for all
+their scenarios
+([Genome of an application with scenarios](#genome-of-an-application-with-scenarios)).
+The objectives use the guaranteed period over every sequence of the
+application scenarios. The static evaluator and the
+[exhaustive enumeration](#exhaustive-reference) refuse them
+(`Problem.require_static`, an input error).
 
 ### Switching at iteration boundaries
 
@@ -346,11 +356,15 @@ binding, with a one-time migration delay.
 
 Recovery bindings are not implemented yet. A node keeps its core slot in
 every health scenario that binds it, and a design in which a node moves
-raises `DesignMismatch` (`health_model`). The static orders of the scenarios
-can be derived from one base order per slot: `scenario_orders` restricts it
-to the copies that fire in each scenario. The restriction keeps the base
-order's freedom from deadlock, because a scenario keeps a subset of the
-nodes and of the edges between them, in the same relative order.
+raises `DesignMismatch` (`health_model`). The static orders of the health
+scenarios can be derived from one base order per slot: `scenario_orders`
+restricts it to the copies that fire in each scenario. The restriction keeps
+the base order's freedom from deadlock, because a scenario keeps a subset of
+the nodes and of the edges between them, in the same relative order. With
+application scenarios this needs a base order that respects the dependencies
+of all their graphs, which may not exist; the decoder uses a base order per
+combination of them
+([Static orders per combination](#static-orders-per-combination)).
 
 ### Hand-built examples
 
@@ -456,7 +470,13 @@ channel's initial tokens are kept, and every channel has `T` edges.
   `actor__k` otherwise; an edge is `channel` when it carries one token per
   iteration and `channel__k` otherwise. A single-rate graph therefore unfolds
   to itself, with the same names. Input names that start with `_` or contain
-  `__` are rejected, because the generated names rely on them.
+  `__` are rejected, because the generated names rely on them. In an
+  application with scenarios of its own, an actor that fires more than once
+  in some scenario has the copies `actor__k` in every scenario
+  (`indexed_actors`), also where it fires once. A copy then has one name, by
+  which the scenarios share its core and its development cost is counted
+  once. SDF3's `susan` has such an actor: `susan_thin` fires twice in one
+  scenario and once in the other.
 - **No auto-concurrency self-loops.** SafeDSE adds a self-loop with one token
   to every copy. In a binding-aware graph every node lies on the cycle of its
   core, which holds one token, so a node can never overlap with its own next
@@ -1214,9 +1234,9 @@ makes and the checker re-validates, and nothing else:
 Bindings and static orders belong to health scenarios, because a failure
 scenario may have a binding of its own
 ([Bindings per scenario](#bindings-per-scenario)). All application scenarios
-share the binding of their health scenario; the order of an application
-scenario is the health scenario's order restricted to the nodes that fire in
-it. Core mode, provisioned SIL and partitioning are per design, not per
+share the binding of their health scenario, but each may have static orders of
+its own ([Static orders per combination](#static-orders-per-combination)).
+Core mode, provisioned SIL and partitioning are per design, not per
 scenario: they describe hardware that is bought and certified once.
 
 ### Idle nodes
@@ -1705,6 +1725,57 @@ crossover inherited.
   (`Layout.blocks`), and every gene has a name (`pattern[c_rasta.frontEnd]`,
   `binding[c_rasta.frontEnd_c0]`, `priority[...]`, `mode[12]`) for result files.
 
+### Genome of an application with scenarios
+
+An application with scenarios of its own
+([Applications with scenarios](#applications-with-scenarios)) has one set of
+genes for all its scenarios:
+
+- **Pattern.** One gene per actor, whatever the number of scenario graphs that
+  hold it. Its alleles are the variants for which *one* placement serves every
+  scenario. A pattern can be admissible in each scenario and still have no such
+  placement, for example a spare that has WCET entries on one core type in one
+  scenario and only on another type in the next. The variant is then left out
+  and noted in `Layout.notes`.
+- **Binding and priority.** One gene each per node of the union of the unfolded
+  scenario graphs. Copy `k` of an actor is the same node in every scenario in
+  which the actor fires more than `k` times, so the copies run up to the
+  largest number of firings over the scenarios. A node's candidates have WCET
+  entries for its keys in all the scenarios that have it, and meet the
+  placement relations of all of them. SDF3's `mp3decoder` has scenarios of 405
+  to 793 copies and a union of 1661.
+
+This follows from the shared binding
+([Bindings per scenario](#bindings-per-scenario)). Genes per scenario would let
+a copy change its core at every iteration, which the binding rule and the
+checker forbid, and would give `mp3decoder` 3169 binding genes instead of 1661.
+One gene per actor would be shorter still, but the copies of a data-parallel
+actor could no longer be spread over cores, which SDF applications allow.
+
+### Static orders per combination
+
+The dependencies differ between the scenario graphs, and two scenarios may
+order the same nodes in opposite ways. In `mp3decoder`, `AntiAliasLeft`
+precedes `Sync2` in scenario `m` and follows it in `ll` and `ls`. No order over
+the union of the graphs respects both, so one base order for all scenarios does
+not exist in general.
+
+List scheduling therefore runs once per *combination* of application scenarios
+(one scenario of every application that has its own) that the health scenarios
+contain, over the nodes and dependencies of the graphs of that combination. All
+runs read the same priority genes. The orders of a combination are then
+restricted per health mode, as before. Every graph is acyclic on its own, which
+the decoder checks when it is built, so no order can deadlock. A core may
+change its order at every iteration; it needs one schedule table per combined
+scenario, which the design file holds anyway, and it switches tables at the
+iteration boundary at which the scenario changes. A problem with SDF
+applications only has one combination, and its designs are unchanged.
+
+The price is that scenarios cannot be tuned separately: a priority that suits
+one scenario also ranks the node in the others. Priority genes per scenario
+would remove this, but would nearly double the block for `mp3decoder` and would
+dilute the effect of a mutation.
+
 ### Variants of a pattern
 
 The variants of a pattern (hot, warm and cold standby) are alleles of the
@@ -1747,6 +1818,7 @@ of the following:
 - the slot's core type can be certified to the SIL the node's actor requires;
 - the WCET table has an entry for the node's key, and for every key it takes
   in a mode of the chosen variant ([Variants of a pattern](#variants-of-a-pattern)),
+  in every application scenario that has the node,
   on the slot's core type in the slot's mode (the mode gene of the slot decides the mode before any node
   is placed);
 - the placement relations with the partners placed before hold;
@@ -1837,9 +1909,11 @@ tests produce each kind on small problems built for the purpose.
 When the catalogue has patterns with modes (`Problem.modal`), the decoder
 composes the health scenarios of the chosen patterns under the binding
 ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)). List
-scheduling runs once, over all nodes of the chosen patterns, whether they
-fire in the nominal mode or not. The order of a core in a scenario is this
-base order restricted to the nodes that fire there. One priority block thus
+scheduling runs once (once per combination when applications have scenarios
+of their own, [above](#static-orders-per-combination)), over all nodes of the
+chosen patterns, whether they fire in the nominal mode or not. The order of a
+core in a scenario is this base order restricted to the nodes that fire
+there. One priority block thus
 serves all scenarios, and no order can deadlock, because the dependencies of
 a scenario are among those of the base graph. The price is that a scenario
 cannot have an order of its own, for example one that favours the spare only
@@ -1857,13 +1931,18 @@ recompute every binding and every static order from the genome with code of
 their own, check the evaluator on decoded designs of seven problems, and
 check that each core takes the cheaper of promotion and partitioning.
 
+`tests/test_decoder_scenarios.py` does the same for applications with scenarios:
+10,000 genomes on the case study, and 200 by default on a problem around SDF3's
+`mp3decoder`, whose designs take the checker seconds each. It recomputes
+bindings and orders with the checker's structure of the active graphs. The
+`mp3decoder` problem is generated from SDF3's file when the test runs: times per
+scenario from the file, and an illustrative platform and SILs.
+
 ---
 
 ## Search
 
-*Implemented* (`search/`, `safesadf search`), except for applications with
-scenarios of their own. NSGA-II
-(pymoo) varies the decoder's genome ([Genome and decoder](#genome-and-decoder)),
+*Implemented* (`search/`, `safesadf search`). NSGA-II (pymoo) varies the decoder's genome ([Genome and decoder](#genome-and-decoder)),
 every genome is decoded and the design evaluated
 ([Static evaluation](#static-evaluation),
 [Analysis of a design](#analysis-of-a-design)), and the run reports the
@@ -2131,6 +2210,9 @@ non-dominated ones, or all of them, as design files and a table
   genes, its lookahead or its list scheduling. A test confirms that it lists
   the decoder's range: 20,000 random genomes reach each of the 1200 designs
   of the tiny problem and no other design.
+- **SDF applications only.** With scenarios of an application, the static
+  orders would have to be enumerated per combination of scenarios, which
+  multiplies the designs; such problems are an input error.
 - **Symmetry.** Designs that differ only in the numbers of interchangeable
   cores or cards have the same figures. By default one of each class is
   evaluated: a new core or card is taken only if it is the first unused one
@@ -2453,8 +2535,9 @@ reason as above.
 - Health scenarios assume a single fault of one unit. A node keeps its core
   slot in every health scenario (no recovery bindings yet)
   ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)).
-- Applications with scenarios: the decoder and the search do not take them
-  yet. The takeover latency is an upper bound when an application's state
+- Applications with scenarios: all scenarios share one binding and one set of
+  priority genes, and the exhaustive enumeration does not take them. The
+  takeover latency is an upper bound when an application's state
   machine does not let every scenario follow every other. Tokens of a channel
   that changes its rates between scenarios are carried over by name; a
   multi-rate switch with tokens in transit is approximated

@@ -320,7 +320,8 @@ def reference_bindings(problem: Problem, decoder: Decoder, genome: list[float]) 
     def fits(name: str, s: Slot, placed: dict[str, int]) -> bool:
         n = node[name]
         ct = s.core_type
-        if ct.max_sil < n.required or problem.wcet.get(n.key, ct.model, mode[s.index]) is None:
+        (key,) = n.keys
+        if ct.max_sil < n.required or problem.wcet.get(key, ct.model, mode[s.index]) is None:
             return False
         for u, v, rel in pairs:
             other = v if u == name else u if v == name else None

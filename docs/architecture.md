@@ -57,11 +57,11 @@ here but not written.
 | `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability; for an application with scenarios, those admissible in every graph that holds the actor), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy; one superposition per scenario graph | done |
 | `patterns/modes.py` | composition of pattern modes into health scenarios: fault units, lost roles, matching reactions and loss reactions, nominal, takeover and post-fault scenarios with their firing nodes, services and the applications that lose the output of the iteration of the fault; output nodes per application; the state machine of the fault hypothesis and its product with the applications' machines (combined scenarios `<health>__<application scenario>`); static orders per scenario from base orders | done (no recovery bindings) |
 | `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario; the slots of idle nodes) and its canonical, versioned JSON form; structural validation; the types that decoder and evaluator share (`DesignMismatch`, `Violation`) | done |
-| `decode/layout.py` | genome layout: pattern, binding, priority and core-mode blocks of random keys, bounds, gene names, placement order of the nodes; the pattern gene picks a pattern and its variant | done (applications with scenarios refused) |
-| `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling, health scenarios and idle nodes, violations | done (no recovery bindings) |
+| `decode/layout.py` | genome layout: pattern, binding, priority and core-mode blocks of random keys, bounds, gene names, placement order of the nodes; the pattern gene picks a pattern and its variant; one set of genes for all scenarios of an application, over the union of its scenario graphs | done |
+| `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling (per combination of application scenarios), health scenarios and idle nodes, violations | done (no recovery bindings) |
 | `decode/provision.py` | SIL provisioning of a core: promotion versus partitioning | done |
 | `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking; merging the graphs of applications that share cores; one model per group of applications for a mapped design with one or more scenarios (each taking the graph of its application scenario), its state machine restricted to the group | done |
-| `model/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`) and the three unfolding checks (used by `decode` and `evaluate`) | done |
+| `model/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`), copy names that are the same in every scenario of an application, and the three unfolding checks (used by `patterns`, `decode` and `evaluate`) | done |
 | `evaluate/backend.py` | analysis interface and its exceptions | done |
 | `evaluate/sdf3_xml.py`, `evaluate/sdf3_backend.py` | SDF3 XML writer (with output actors and scenario sequences); analysis by the SDF3 command-line tools | done (throughput, latency) |
 | `evaluate/cache.py` | `CachingBackend`: answers of an analysis back end, kept by the canonical content of the analysed model | done |
@@ -271,7 +271,7 @@ Problem.required_sil(app, actor), .period_bound(app, mode="nominal"), .loss_reac
         .cost_profile,
         .wcet_key(app, actor, scenario=None), .wcet_of(app, actor, core_type, mode, scenario=None),
         .graphs(app) -> ((scenario | None, SdfGraph), ...), .has_scenarios, .modal,
-        .require_static(what)                                  # InputError for scenario applications
+        .require_static(what)      # InputError for scenario applications: static evaluator, enumeration
 # applications: SdfGraph or ScenarioApplication (an SDF3 file of type "fsmsadf")
 SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}, .sinks -> (actor, ...)
 Platform(name, templates, fcrs, slots, core_types, bus)       # slots: one per candidate core
@@ -363,7 +363,6 @@ Planned:
 
 ```python
 Decoder with recovery bindings                                     # recovery block
-Decoder and search over applications with scenarios                # genome per application scenario
 search with other algorithms and constraint handling (experiment switches)
 ```
 
@@ -376,8 +375,8 @@ Implemented: the first four blocks.
 | Block | Gene | Decoding |
 |---|---|---|
 | Pattern | one per actor with more than one allele (admissible pattern with one of its variants, such as hot, warm or cold standby) | the pattern and variant; activates the pattern's component slots |
-| Binding | one per node of the unfolded superposed graph (firing copy of an actor or a component slot), active or not | index into the node's candidates: the slots, in slot order, whose type can be certified to the node's SIL and has, in the slot's mode, a WCET entry for every key the node takes in the chosen variant, that meet the placement relations with the nodes placed before it, and after which the rest of its group can still be placed |
-| Priority | one per node | static order per core by priority-driven list scheduling, which cannot deadlock |
+| Binding | one per node of the unfolded superposed graph (firing copy of an actor or a component slot), active or not; for an application with scenarios, of the union of its scenario graphs | index into the node's candidates: the slots, in slot order, whose type can be certified to the node's SIL and has, in the slot's mode, a WCET entry for every key the node takes in the chosen variant, that meet the placement relations with the nodes placed before it, and after which the rest of its group can still be placed |
+| Priority | one per node | static order per core by priority-driven list scheduling, once per combination of application scenarios, which cannot deadlock |
 | Core mode | one per core slot of a type with more than one operating mode | the mode (execution-time factor and price) of the core |
 | Recovery (planned) | per fault unit, for the nodes on that unit | the same decoding on the surviving cores |
 

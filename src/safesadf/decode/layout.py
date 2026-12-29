@@ -9,8 +9,9 @@ A genome is a vector of random keys, reals in [0, 1], in four blocks
               pattern, in the order of its variants
 ``binding``   one gene per node of the unfolded superposed graph (every
               firing copy of every actor and of every component slot, active
-              or not); it picks the node's core slot from the candidates the
-              decoder offers when it places the node
+              or not; for an application with scenarios of its own, of the
+              union of its scenarios' graphs); it picks the node's core slot
+              from the candidates the decoder offers when it places the node
 ``priority``  one gene per node, in the same order; the lower key goes first
               in list scheduling
 ``mode``      one gene per core slot whose type has more than one operating
@@ -27,6 +28,12 @@ and for each firing copy ``k`` of an actor, its copy ``k`` followed by copy
 *group*: placement relations hold between copy ``k`` of related nodes
 (docs/design.md#guarded-superposition), so related nodes are placed one after
 the other.
+
+An application with scenarios of its own has one set of genes for all its
+scenarios (docs/design.md#genome-of-an-application-with-scenarios): an actor
+has one pattern gene, and copy ``k`` one binding and one priority gene for
+every scenario in which it fires. The copies run up to the largest number of
+firings over the scenarios.
 """
 from __future__ import annotations
 
@@ -36,7 +43,7 @@ from types import MappingProxyType
 
 from safesadf.design import DEFAULT_VARIANT, PatternChoice
 from safesadf.model.errors import InputError
-from safesadf.model.hsdf import HsdfGraph, unfold
+from safesadf.model.hsdf import HsdfGraph, HsdfNode, indexed_actors, unfold
 from safesadf.model.problem import Problem
 from safesadf.patterns.superpose import Superposition, placement_obstacle
 
@@ -69,12 +76,16 @@ class NodeSlot:
     ``name`` is ``app.node``; ``node`` the node's name in the unfolded graph;
     ``parent`` the SDF node it is a copy of (an actor or a component slot);
     ``owner`` the application actor it belongs to (``app.actor``); ``copy``
-    its copy index. ``key`` is its WCET-table key, ``task_type`` the task type
-    that prices its development, ``required`` the SIL its owner requires and
+    its copy index. ``required`` is the SIL its owner requires and
     ``baseline`` its development cost at multiplier 100 (0 without a cost
     model). ``patterns`` is ``None`` for an actor, which always fires, and for
     a component slot the owner's patterns under which it fires. ``group``
     numbers the actor copy the node belongs to.
+
+    ``scenarios`` are the scenarios of the application in whose graph the
+    node is: ``(None,)`` for an SDF application. ``keys`` are its WCET-table
+    keys in them, one per scenario in that order; ``baseline`` is the largest
+    over them.
     """
     name: str
     app: str
@@ -82,8 +93,8 @@ class NodeSlot:
     parent: str
     owner: str
     copy: int
-    key: str
-    task_type: str
+    scenarios: tuple[str | None, ...]
+    keys: tuple[str, ...]
     required: int
     baseline: int
     patterns: frozenset[str] | None
@@ -108,14 +119,15 @@ class Layout:
     """The genome layout of a problem (see the module docstring).
 
     ``fixed`` maps each actor without a pattern gene to its only allele.
-    ``graphs`` holds the unfolded superposed graph of each application.
+    ``graphs`` holds the unfolded superposed graph of each application and
+    scenario (``None``: the only graph of an SDF application).
     ``notes`` has a line per variant left out because it cannot be placed.
     """
     patterns: tuple[PatternGene, ...]
     nodes: tuple[NodeSlot, ...]
     modes: tuple[ModeGene, ...]
     fixed: Mapping[str, PatternChoice]
-    graphs: Mapping[str, HsdfGraph] = field(repr=False, compare=False)
+    graphs: Mapping[tuple[str, str | None], HsdfGraph] = field(repr=False, compare=False)
     notes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -171,17 +183,21 @@ class Layout:
 
 
 def _alleles(problem: Problem, sup: Superposition, app: str, actor: str,
-             patterns: tuple[str, ...]) -> tuple[tuple[PatternChoice, ...], list[str]]:
+             scenarios: tuple[str | None, ...], patterns: tuple[str, ...]
+             ) -> tuple[tuple[PatternChoice, ...], list[str]]:
     """The alleles of an actor: the variants of its admissible patterns that
-    can be placed with every WCET key that their modes use, and a note per
-    variant that cannot (docs/design.md#variants-of-a-pattern)."""
+    can be placed with every WCET key that their modes use in the
+    ``scenarios`` that hold the actor, and a note per variant that cannot
+    (docs/design.md#variants-of-a-pattern)."""
+    shared = scenarios[0] if len(scenarios) == 1 else scenarios
     found: list[PatternChoice] = []
     notes: list[str] = []
     for pid in patterns:
         template = sup.catalogue.pattern(pid)
         for v in template.all_variants:
-            why = placement_obstacle(problem, app, actor, template, sup.faults, variant=v.id) \
-                if template.has_modes else None         # else: admissible() has placed it
+            # admissible() has placed a template without modes in each scenario
+            why = placement_obstacle(problem, app, actor, template, sup.faults, shared, v.id) \
+                if template.has_modes or len(scenarios) > 1 else None
             if why is None:
                 found.append(PatternChoice(pid, v.id))
             else:
@@ -197,7 +213,6 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
     """The genome layout of ``problem``. ``superposition`` is the problem's
     superposition; it is required when the problem has a pattern catalogue
     and ignored otherwise."""
-    problem.require_static("the genome decoder")
     if problem.catalogue is not None and superposition is None:
         raise ValueError("the problem has a pattern catalogue: pass its superposition")
     cost_model = problem.cost_model
@@ -205,19 +220,25 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
     fixed: dict[str, PatternChoice] = {}
     notes: list[str] = []
     nodes: list[NodeSlot] = []
-    graphs: dict[str, HsdfGraph] = {}
+    graphs: dict[tuple[str, str | None], HsdfGraph] = {}
     group = 0
-    for g in problem.applications:
-        app_sup = superposition.application(g.name) if problem.catalogue is not None else None
-        h = unfold(app_sup.graph if app_sup is not None else g)
-        graphs[g.name] = h
-        copies: dict[str, list] = {}
-        for n in sorted(h.nodes, key=lambda n: n.copy_index):
-            copies.setdefault(n.parent, []).append(n)
-        for a in g.actors:
-            q = f"{g.name}.{a.name}"
+    for application in problem.applications:
+        app = application.name
+        sups = {s: superposition.scenario(app, s) if problem.catalogue is not None else None
+                for s, _ in problem.graphs(app)}
+        whole = {s: g if sups[s] is None else sups[s].graph for s, g in problem.graphs(app)}
+        indexed = indexed_actors(whole.values())
+        copies: dict[tuple[str, int], dict[str | None, HsdfNode]] = {}
+        for s, g in whole.items():
+            h = graphs[(app, s)] = unfold(g, indexed)
+            for n in h.nodes:
+                copies.setdefault((n.parent, n.copy_index), {})[s] = n
+        for a in application.actors:
+            q = f"{app}.{a.name}"
+            present = tuple(copies[(a.name, 0)])            # the scenarios that hold the actor
+            app_sup = sups[present[0]]                      # slots are the same in each of them
             if app_sup is not None:
-                options, left_out = _alleles(problem, superposition, g.name, a.name,
+                options, left_out = _alleles(problem, superposition, app, a.name, present,
                                              app_sup.applicable[a.name])
                 notes += left_out
             else:
@@ -228,19 +249,21 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
                 fixed[q] = options[0]
             slots = sorted((s for s in app_sup.slots.values() if s.owner == a.name),
                            key=lambda s: s.index) if app_sup is not None else []
-            owner_key = problem.wcet_key(g.name, a.name)
-            sil = problem.required_sil(g.name, a.name)
-            members = [(a.name, owner_key, None)] + [(s.name, s.wcet_key, s.patterns)
-                                                     for s in slots]
-            for k in range(h.repetition[a.name]):
-                for parent, key, patterns in members:
-                    n = copies[parent][k]
+            sil = problem.required_sil(app, a.name)
+            members = [(a.name, None)] + [(s.name, frozenset(s.patterns)) for s in slots]
+            for k in range(max(graphs[(app, s)].repetition[a.name] for s in present)):
+                for parent, patterns in members:
+                    found = copies[(parent, k)]
+                    name = next(iter(found.values())).name
                     nodes.append(NodeSlot(
-                        name=f"{g.name}.{n.name}", app=g.name, node=n.name, parent=parent,
-                        owner=q, copy=k, key=key, task_type=n.type, required=sil,
-                        baseline=cost_model.baseline_cost(n.type) if cost_model is not None else 0,
-                        patterns=None if patterns is None else frozenset(patterns),
-                        group=group))
+                        name=f"{app}.{name}", app=app, node=name, parent=parent, owner=q, copy=k,
+                        scenarios=tuple(found),
+                        keys=tuple(problem.wcet_key(app, a.name, s) if patterns is None
+                                   else sups[s].slots[parent].wcet_key for s in found),
+                        required=sil,
+                        baseline=max(cost_model.baseline_cost(n.type) for n in found.values())
+                        if cost_model is not None else 0,
+                        patterns=patterns, group=group))
                 group += 1
     modes = tuple(ModeGene(s.index, tuple(m.name for m in s.core_type.modes))
                   for s in problem.platform.slots if len(s.core_type.modes) > 1)

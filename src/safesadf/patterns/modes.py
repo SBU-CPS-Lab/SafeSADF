@@ -53,9 +53,10 @@ from safesadf.design import DEFAULT_VARIANT, Design, DesignMismatch, PatternChoi
 from safesadf.model.catalogue import OFF, OWNER, LocalMode, PatternTemplate, Reaction
 from safesadf.model.errors import InputError
 from safesadf.model.fsmsadf_input import ScenarioApplication
-from safesadf.model.hsdf import HsdfGraph, unfold
+from safesadf.model.hsdf import HsdfGraph, indexed_actors, unfold
 from safesadf.model.problem import Problem
-from safesadf.patterns.superpose import Superposition, superpose
+from safesadf.model.sdf import SdfGraph
+from safesadf.patterns.superpose import AppSuperposition, Superposition, superpose
 
 NOMINAL = "nominal"
 TAKEOVER = "takeover"
@@ -110,7 +111,7 @@ ONE_STATE = StateMachine({"default": ("default",)}, "default")
 """The state machine of an SDF application: one scenario, repeating."""
 
 
-def product(machines: Sequence[StateMachine]
+def product(machines: Sequence[StateMachine], named: Sequence[int] | None = None
             ) -> tuple[StateMachine, dict[str, tuple[str, ...]]]:
     """The synchronous product of state machines.
 
@@ -118,14 +119,16 @@ def product(machines: Sequence[StateMachine]
     once (docs/design.md#switching-at-iteration-boundaries), so in state
     ``(s1, ..., sn)`` every machine moves: to ``(t1, ..., tn)`` for every
     combination of successors ``ti`` of ``si``. Only the states reachable
-    from the initial states are kept. A state is named by its components
-    joined with ``__``, leaving out the machines with one state, so that the
-    product with one-state machines keeps the names of the others. Returns
-    the product and the components of each of its states.
+    from the initial states are kept. A state is named by its components in
+    the machines ``named`` (indices), joined with ``__``; by default those
+    with more than one state, so that the product with one-state machines
+    keeps the names of the others. Returns the product and the components of
+    each of its states.
     """
     if not machines:
         raise ValueError("the product of no state machine")
-    shown = [i for i, m in enumerate(machines) if len(m.transitions) > 1] or [0]
+    shown = [i for i, m in enumerate(machines) if len(m.transitions) > 1] or [0] \
+        if named is None else list(named)
 
     def name(state: tuple[str, ...]) -> str:
         return SEPARATOR.join(state[i] for i in shown)
@@ -461,7 +464,10 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
         transitions = {h: tuple(names) for h in names}
     health_machine = StateMachine(transitions, NOMINAL)
     app_machines = [r.machines.get(app, ONE_STATE) for app in apps]
-    machine, parts = product([health_machine, *app_machines])
+    # the health mode and the scenario of every application that has its own
+    # name a scenario, whatever the number of states of their machines
+    machine, parts = product([health_machine, *app_machines],
+                             [0, *(i for i, app in enumerate(apps, 1) if app in r.machines)])
 
     by_health = {h.name: (i, h) for i, h in enumerate(healths)}
     scenario_index = {app: {sc: i for i, sc in enumerate(m.transitions)}
@@ -537,19 +543,25 @@ def scenario_orders(model: HealthModel, base: Mapping[int, Sequence[str]]
     ``base`` binds and orders every copy that fires in some scenario. If the
     base orders and the graph's dependencies leave no cycle without tokens,
     neither do the restricted ones: a scenario keeps a subset of the nodes and
-    of the edges among them, in the same relative order.
+    of the edges among them, in the same relative order. With applications
+    that have scenarios of their own, ``base`` must respect the dependencies
+    of all their graphs; the decoder makes one base order per combination of
+    their scenarios instead (docs/design.md#static-orders-per-combination).
     """
-    placed = {n for order in base.values() for n in order}
-    out: dict[str, dict[int, tuple[str, ...]]] = {}
-    for s in model.scenarios:
-        fires = model.firing_copies(s.name)
-        missing = sorted(set(fires) - placed)
-        if missing:
-            raise ValueError(f"{missing} fire in health scenario {s.name!r} but the base "
-                             f"orders do not place them")
-        orders = {slot: tuple(n for n in order if n in fires) for slot, order in base.items()}
-        out[s.name] = {slot: order for slot, order in sorted(orders.items()) if order}
-    return out
+    return {s.name: restricted_orders(model, s.name, base) for s in model.scenarios}
+
+
+def restricted_orders(model: HealthModel, scenario: str, base: Mapping[int, Sequence[str]]
+                      ) -> dict[int, tuple[str, ...]]:
+    """The base order of every slot restricted to the copies that fire in one
+    scenario; slots on which none fires are left out."""
+    fires = model.firing_copies(scenario)
+    missing = sorted(set(fires).difference(*base.values()))
+    if missing:
+        raise ValueError(f"{missing} fire in health scenario {scenario!r} but the base "
+                         f"orders do not place them")
+    orders = {slot: tuple(n for n in order if n in fires) for slot, order in base.items()}
+    return {slot: order for slot, order in sorted(orders.items()) if order}
 
 
 # ---------------------------------------------------------------------------
@@ -662,6 +674,7 @@ def _resolve(problem: Problem, patterns: Mapping[str, PatternChoice],
         keys: dict[str, dict[str | None, dict[str, str]]] = {}
         nodes: dict[str, dict[str, str]] = {}
         templates: dict[str, PatternTemplate | None] = {}
+        active_of: dict[str | None, tuple[SdfGraph, AppSuperposition | None]] = {}
         for scenario, g in problem.graphs(app):
             local_choice = {a.name: choice[app][a.name] for a in g.actors}
             if sup is None:
@@ -676,7 +689,11 @@ def _resolve(problem: Problem, patterns: Mapping[str, PatternChoice],
                     active = app_sup.active_graph(local_choice)
                 except ValueError as e:
                     raise DesignMismatch(str(e)) from None
-            h = unfold(active)
+            active_of[scenario] = active, app_sup
+        indexed = indexed_actors(active for active, _ in active_of.values())
+        for scenario, g in problem.graphs(app):
+            active, app_sup = active_of[scenario]
+            h = unfold(active, indexed)
             found: dict[str, list[str]] = {}
             for n in h.nodes:
                 found.setdefault(f"{app}.{n.parent}", []).append(f"{app}.{n.name}")

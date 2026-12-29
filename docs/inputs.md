@@ -13,14 +13,12 @@ and describes the static case: one mode in which every pattern component fires.
 ([below](#evaluation-file), `safesadf.evaluate.evaluator`, `safesadf.check`), and
 the result files of a search ([below](#search-results), `safesadf.search`).
 The independent checker reads all of these formats with readers of its own.
-Of the extensions for pattern modes, the `detector`, `variants` and
-`reactions` keys, mode-specific WCET keys, the fault unit, loss reactions,
-per-mode period bounds, the process safety time
-([below](#fault-units-loss-reactions-and-per-mode-bounds)), failure rates
-and the parameters of the risk figure ([below](#risk-parameters)) are
-implemented. `type="fsmsadf"` applications are the designed format below;
-their names may still change when they are implemented, and this document
-will then be updated. The checker does not read the extensions yet.*
+The extensions for pattern modes are implemented in the tool and in the
+checker: the `detector`, `variants` and `reactions` keys, mode-specific WCET
+keys, the fault unit, loss reactions, per-mode period bounds, the process
+safety time ([below](#fault-units-loss-reactions-and-per-mode-bounds)), failure
+rates, the parameters of the risk figure ([below](#risk-parameters)) and
+`type="fsmsadf"` applications ([below](#applications-with-scenarios)).*
 
 ## Problem file
 
@@ -126,8 +124,13 @@ gives its analysis model: initial tokens without a persistent name are kept
 as `free` tokens, as SDF3 treats them
 ([design.md](design.md#persistent-tokens-and-parking)).
 
-A problem with such an application is analysed with `safesadf analyse`; the
-decoder and the search refuse it for now.
+A problem with such an application is analysed with `safesadf analyse` and
+searched with `safesadf search`; the exhaustive enumeration refuses it. In its
+designs and evaluations a scenario is named by the health mode and the scenario
+of each such application (`nominal__lo`, `post_f1__hi`), also when `nominal` is
+the only health mode. An actor that fires more than once in some scenario has
+the copies `actor__0`, `actor__1`, ... in every scenario
+([design.md](design.md#sdf-to-hsdf-unfolding)).
 
 ## Design file
 

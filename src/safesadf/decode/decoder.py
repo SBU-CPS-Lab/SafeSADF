@@ -20,7 +20,10 @@ Decoding a genome (:mod:`safesadf.decode.layout`) takes six steps:
    tokens: of the nodes whose predecessors are scheduled, the one with the
    lowest priority key (then the lowest layout index) comes next. The order
    of a core is this order restricted to the core, so the orders cannot
-   deadlock.
+   deadlock. Applications with scenarios of their own get one schedule per
+   combination of their scenarios, over the nodes and dependencies of the
+   graphs of that combination, with the same priority genes
+   (docs/design.md#static-orders-per-combination).
 5. **Provisioning.** Each used core is provisioned by
    :func:`safesadf.decode.provision.provision`: SIL promotion or
    partitioning, whichever is cheaper. The cores to buy are the used ones.
@@ -28,8 +31,9 @@ Decoding a genome (:mod:`safesadf.decode.layout`) takes six steps:
    (:attr:`~safesadf.model.problem.Problem.modal`). The composition of the
    chosen patterns' modes under the binding (:mod:`safesadf.patterns.modes`)
    gives the health scenarios; the order of a core in each of them is its
-   order of step 4 restricted to the nodes that fire. A node that fires in
-   none of them is recorded as idle (docs/design.md#idle-nodes).
+   order of step 4, for the scenario's combination, restricted to the nodes
+   that fire. A node that fires in none of them is recorded as idle
+   (docs/design.md#idle-nodes).
 
 When a node has no candidate, the decoder relaxes its rules and binds it
 anyway, and reports what it broke as a :class:`~safesadf.design.Violation`:
@@ -45,6 +49,7 @@ from __future__ import annotations
 import heapq
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from safesadf.decode.layout import Layout, NodeSlot, build_layout, key_index
 from safesadf.decode.provision import provision
@@ -53,12 +58,28 @@ from safesadf.model.catalogue import OWNER
 from safesadf.model.errors import InputError
 from safesadf.model.platform import Slot
 from safesadf.model.problem import Problem
-from safesadf.patterns.modes import HealthModel, compose, fault_units, scenario_orders
+from safesadf.patterns.modes import (HealthModel, HealthScenario, compose, fault_units,
+                                     restricted_orders)
 from safesadf.patterns.superpose import (Guard, Superposition, mode_keys, relation_holds,
                                          superpose)
 
 SCENARIO = "nominal"
 """The name of the only health scenario of a static design."""
+
+Combination = tuple[tuple[str, str], ...]
+"""A combination of application scenarios: ``(application, scenario)`` for
+every application with scenarios of its own, in problem order; ``()`` when the
+problem has none."""
+
+BaseOrders = Mapping[Combination, Mapping[int, Sequence[str]]]
+"""The static order of every used slot, per combination of application
+scenarios, over all nodes of the chosen patterns, whether they fire in the
+nominal mode or not."""
+
+
+def combination(scenario: HealthScenario) -> Combination:
+    """The combination of application scenarios of a combined scenario."""
+    return tuple(scenario.app_scenarios.items())
 
 
 @dataclass(frozen=True)
@@ -81,7 +102,6 @@ class _Relation:
 class _Dependency:
     src: int
     dst: int
-    app: str
     guard: Guard
 
 
@@ -120,37 +140,42 @@ class Decoder:
                                     for k in keys))
 
         for n in nodes:
-            hosts = hosting(n, frozenset((n.key,)))
+            hosts = hosting(n, frozenset(n.keys))
             if not any((s.core_type.model, m.name) in hosts
                        for s in slots for m in s.core_type.modes):
-                raise InputError(f"node {n.name} (WCET key {n.key!r}, SIL {n.required}) can be "
+                keys = tuple(dict.fromkeys(n.keys))
+                named, it = (f"key {keys[0]!r}", "it") if len(keys) == 1 else \
+                    (f"keys {', '.join(map(repr, keys))}", "each of them in one mode")
+                raise InputError(f"node {n.name} (WCET {named}, SIL {n.required}) can be "
                                  f"bound to no core slot of platform {problem.platform.name!r}: "
                                  f"no core type that can be certified to SIL {n.required} has a "
-                                 f"WCET entry for it")
+                                 f"WCET entry for {it}")
             self._hosts.append({c: hosting(n, self._keys(n, c)) for c in alleles[n.owner]
                                 if n.patterns is None or c.pattern in n.patterns})
 
-        # placement relations between firing copies, both directions
-        self._relations: list[list[_Relation]] = [[] for _ in nodes]
+        # placement relations between firing copies, both directions: those of
+        # every scenario graph of an application, each once
+        found: list[dict[_Relation, None]] = [{} for _ in nodes]
         if sup is not None:
-            for app_sup in sup.applications:
-                h = self.layout.graphs[app_sup.name]
-                for cp in app_sup.copy_placements():
-                    u = index[f"{app_sup.name}.{h.copies(cp.u)[cp.copy].name}"]
-                    v = index[f"{app_sup.name}.{h.copies(cp.v)[cp.copy].name}"]
-                    owner = f"{app_sup.name}.{cp.owner}"
-                    self._relations[u].append(_Relation(v, cp.relation, owner, cp.patterns))
-                    self._relations[v].append(_Relation(u, cp.relation, owner, cp.patterns))
+            at = {(n.app, n.parent, n.copy): i for i, n in enumerate(nodes)}
+            for app, s in self.layout.graphs:
+                for cp in sup.scenario(app, s).copy_placements():
+                    u, v = at[(app, cp.u, cp.copy)], at[(app, cp.v, cp.copy)]
+                    owner = f"{app}.{cp.owner}"
+                    found[u][_Relation(v, cp.relation, owner, cp.patterns)] = None
+                    found[v][_Relation(u, cp.relation, owner, cp.patterns)] = None
+        self._relations: list[list[_Relation]] = [list(r) for r in found]
 
-        # dependencies without initial tokens, with the guard of their channel
-        self._dependencies: list[_Dependency] = []
-        for app, h in self.layout.graphs.items():
-            for e in h.edges:
-                if e.tokens == 0:
-                    guard = sup.application(app).guard(e.channel) if sup is not None else Guard()
-                    self._dependencies.append(_Dependency(index[f"{app}.{e.src}"],
-                                                          index[f"{app}.{e.dst}"], app, guard))
-        self._check_acyclic()
+        # dependencies without initial tokens of every graph, with the guard
+        # of their channel
+        self._dependencies: dict[tuple[str, str | None], list[_Dependency]] = {}
+        for (app, s), h in self.layout.graphs.items():
+            guards = sup.scenario(app, s) if sup is not None else None
+            self._dependencies[(app, s)] = [
+                _Dependency(index[f"{app}.{e.src}"], index[f"{app}.{e.dst}"],
+                            guards.guard(e.channel) if guards is not None else Guard())
+                for e in h.edges if e.tokens == 0]
+            self._check_acyclic(app, s)
 
         groups: dict[int, list[int]] = {}
         for i, n in enumerate(nodes):
@@ -176,20 +201,27 @@ class Decoder:
 
     # ---- construction -----------------------------------------------------
     def _keys(self, n: NodeSlot, allele: PatternChoice) -> frozenset[str]:
-        """The WCET keys with which node ``n`` may fire under ``allele``."""
+        """The WCET keys with which node ``n`` may fire under ``allele``, in
+        any scenario of its application that has it."""
         if self.superposition is None:
-            return frozenset((n.key,))
-        app = self.superposition.application(n.app)
+            return frozenset(n.keys)
         actor = split_node(n.owner)[1]
-        role = OWNER if n.patterns is None else app.slots[n.parent].roles[allele.pattern]
         template = self.superposition.catalogue.pattern(allele.pattern)
-        return mode_keys(self.problem, n.app, actor, template, allele.variant)[role]
+        out: set[str] = set()
+        for s in n.scenarios:
+            slots = self.superposition.scenario(n.app, s).slots
+            role = OWNER if n.patterns is None else slots[n.parent].roles[allele.pattern]
+            out |= mode_keys(self.problem, n.app, actor, template, allele.variant, s)[role]
+        return frozenset(out)
 
-    def _check_acyclic(self) -> None:
+    def _check_acyclic(self, app: str, scenario: str | None) -> None:
+        """No static order can execute a graph with a cycle without tokens.
+        Every scenario graph is checked on its own: the graphs of two
+        scenarios may order the same nodes in opposite ways."""
         n = len(self.layout.nodes)
         succ: list[list[int]] = [[] for _ in range(n)]
         indegree = [0] * n
-        for d in self._dependencies:
+        for d in self._dependencies[(app, scenario)]:
             succ[d.src].append(d.dst)
             indegree[d.dst] += 1
         ready = [i for i in range(n) if indegree[i] == 0]
@@ -203,8 +235,10 @@ class Decoder:
                     ready.append(j)
         if seen < n:
             stuck = [self.layout.nodes[i].name for i in range(n) if indegree[i] > 0]
-            raise InputError(f"the superposed graphs have a cycle of channels without initial "
-                             f"tokens through {stuck}: no static order can execute it")
+            where = "" if scenario is None else f" of scenario {scenario!r}"
+            raise InputError(f"application {app!r}: the superposed graph{where} has a cycle of "
+                             f"channels without initial tokens through {stuck}: no static order "
+                             f"can execute it")
 
     # ---- decoding ---------------------------------------------------------
     def genes(self, genome: Sequence[float]) -> list[float]:
@@ -260,29 +294,48 @@ class Decoder:
                     violations.extend(broken)
                 placing.place(i, slot)
 
-        # 4. static orders by list scheduling
+        # 4. static orders by list scheduling, per combination of the
+        # application scenarios, which the health scenarios list
         priority = x[blocks["priority"]]
+        health = None
+        combinations: list[Combination] = [()]
+        if self.problem.modal:
+            health = self.health(alleles, {nodes[i].name: s for i, s in placing.placed.items()})
+            combinations = list(dict.fromkeys(combination(s) for s in health.scenarios))
+        orders = {c: self.schedule(alleles, active, placing.placed, priority, dict(c))
+                  for c in combinations}
+
+        # 5. and 6. provisioning, orders of the health scenarios
+        return Decoded(self.assemble(alleles, mode, orders, health), tuple(violations))
+
+    def schedule(self, alleles: Mapping[str, PatternChoice], active: Sequence[bool],
+                 placed: Mapping[int, int], priority: Sequence[float],
+                 scenarios: Mapping[str, str]) -> dict[int, list[str]]:
+        """The static order of every slot by list scheduling, over the nodes
+        of the chosen patterns in the graphs that ``scenarios`` selects (a
+        scenario per application that has its own)."""
+        nodes = self.layout.nodes
         succ: list[list[int]] = [[] for _ in nodes]
         indegree = [0] * len(nodes)
-        for src, dst in self.dependencies(alleles, active):
+        for src, dst in self.dependencies(alleles, active, scenarios):
             succ[src].append(dst)
             indegree[dst] += 1
-        ready = [(priority[i], i) for i in range(len(nodes)) if active[i] and indegree[i] == 0]
+        here = [i for i, n in enumerate(nodes)
+                if active[i] and scenarios.get(n.app) in n.scenarios]
+        ready = [(priority[i], i) for i in here if indegree[i] == 0]
         heapq.heapify(ready)
         orders: dict[int, list[str]] = {}
         while ready:
             _, i = heapq.heappop(ready)
-            orders.setdefault(placing.placed[i], []).append(nodes[i].name)
+            orders.setdefault(placed[i], []).append(nodes[i].name)
             for j in succ[i]:
                 indegree[j] -= 1
                 if indegree[j] == 0:
                     heapq.heappush(ready, (priority[j], j))
-        if sum(len(o) for o in orders.values()) != sum(active):
+        if sum(len(o) for o in orders.values()) != len(here):
             raise AssertionError("list scheduling left nodes unscheduled although the "
                                  "dependency graph was checked to be acyclic")
-
-        # 5. and 6. provisioning, health scenarios
-        return Decoded(self.assemble(alleles, mode, orders), tuple(violations))
+        return orders
 
     # ---- the steps, shared with the exhaustive enumeration ------------------
     def active(self, alleles: Mapping[str, PatternChoice]) -> list[bool]:
@@ -302,28 +355,36 @@ class Decoder:
                      for i in range(len(self.layout.nodes))]
         return _Placement(self.problem, self.layout.nodes, hosts, mode, relations)
 
-    def dependencies(self, alleles: Mapping[str, PatternChoice],
-                     active: Sequence[bool]) -> list[tuple[int, int]]:
+    def dependencies(self, alleles: Mapping[str, PatternChoice], active: Sequence[bool],
+                     scenarios: Mapping[str, str] = MappingProxyType({})
+                     ) -> list[tuple[int, int]]:
         """The dependencies without initial tokens between the nodes of the
-        chosen patterns, as pairs of layout indices."""
-        local: dict[str, dict[str, str]] = {app: {} for app in self.layout.graphs}
+        chosen patterns, as pairs of layout indices, in the graphs that
+        ``scenarios`` selects (a scenario per application that has its own)."""
+        local: dict[str, dict[str, str]] = {a.name: {} for a in self.problem.applications}
         for actor, c in alleles.items():
             app, name = split_node(actor)
             local[app][name] = c.pattern
-        return [(d.src, d.dst) for d in self._dependencies
-                if active[d.src] and active[d.dst] and d.guard.holds(local[d.app])]
+        return [(d.src, d.dst) for app in local
+                for d in self._dependencies[(app, scenarios.get(app))]
+                if active[d.src] and active[d.dst] and d.guard.holds(local[app])]
 
     def assemble(self, alleles: Mapping[str, PatternChoice], mode: Sequence[str],
-                 orders: Mapping[int, Sequence[str]], health: HealthModel | None = None
-                 ) -> Design:
+                 orders: BaseOrders, health: HealthModel | None = None) -> Design:
         """The design with the chosen patterns, the mode of every slot and
-        the static order of every used one: its cores are provisioned, and in
-        a modal problem its health scenarios are composed (``health``, if the
-        caller has them already) and get the restricted orders."""
+        the static orders of the used ones, per combination of application
+        scenarios: its cores are provisioned, and in a modal problem every
+        scenario of ``health`` gets the orders of its combination, restricted
+        to the nodes that fire in it."""
         problem = self.problem
+        merged: dict[int, dict[str, None]] = {}         # the nodes on every used slot
+        for per in orders.values():
+            for slot, order in per.items():
+                merged.setdefault(slot, {}).update(dict.fromkeys(order))
+        bound = {slot: list(merged[slot]) for slot in sorted(merged)}
         cores: dict[int, CoreConfig] = {}
-        for slot in sorted(orders):
-            demands = [self._node[name] for name in orders[slot]]
+        for slot, names in bound.items():
+            demands = [self._node[name] for name in names]
             sils = {n.required for n in demands}
             if (len(sils) > 1 and not problem.safety.allow_promotion
                     and not problem.platform.slots[slot].core_type.partitionable):
@@ -332,23 +393,22 @@ class Decoder:
             else:
                 cores[slot] = provision(problem, slot, mode[slot], demands)
         patterns = {actor: alleles[actor] for actor in self.layout.actors}
-        if not problem.modal:
-            return Design(patterns, cores, {SCENARIO: {s: orders[s] for s in sorted(orders)}},
-                          problem=problem.name)
         if health is None:
-            health = self.health(alleles, orders)
-        scenarios = scenario_orders(health, orders)
+            if problem.modal:
+                raise ValueError("a modal problem needs the health scenarios of the design")
+            return Design(patterns, cores, {SCENARIO: bound}, problem=problem.name)
+        scenarios = {s.name: restricted_orders(health, s.name, orders[combination(s)])
+                     for s in health.scenarios}
         fired = {n for per in scenarios.values() for order in per.values() for n in order}
-        idle = {s: rest for s in sorted(orders)
-                if (rest := [n for n in orders[s] if n not in fired])}
+        idle = {slot: rest for slot, names in bound.items()
+                if (rest := [n for n in names if n not in fired])}
         return Design(patterns, cores, scenarios, problem=problem.name, idle=idle)
 
-    def health(self, alleles: Mapping[str, PatternChoice],
-               orders: Mapping[int, Sequence[str]]) -> HealthModel:
-        """The health scenarios of the chosen patterns under the binding that
-        ``orders`` states."""
-        return compose(self.problem, alleles, {n: s for s, o in orders.items() for n in o},
-                       self.superposition)
+    def health(self, alleles: Mapping[str, PatternChoice], binding: Mapping[str, int]
+               ) -> HealthModel:
+        """The health scenarios of the chosen patterns under ``binding`` (node
+        name -> slot)."""
+        return compose(self.problem, alleles, binding, self.superposition)
 
 
 def decode(problem: Problem, genome: Sequence[float],
