@@ -40,7 +40,7 @@ of static designs (`python -m safesadf.check`), which re-validates a design
 from the input files with its own readers and exact analysis, and the genome
 layout and decoder of the search (`safesadf.decode`), which turns every
 genome within bounds into a design that the checker accepts, and the search
-(`safesadf search`): NSGA-II over that genome with operators per gene block,
+(`safesadf search`): NSGA-II (or NSGA-III or SMS-EMOA) over that genome with operators per gene block,
 evaluation in worker processes, result files, and every reported design
 re-validated by the checker; it finds SafeDSE's total-cost optima of two
 instances. Pattern templates with operating modes, a library of six with

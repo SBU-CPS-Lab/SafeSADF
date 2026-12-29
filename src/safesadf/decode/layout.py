@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from safesadf.design import DEFAULT_VARIANT, PatternChoice, split_node
+from safesadf.model.catalogue import OWNER
 from safesadf.model.errors import InputError
 from safesadf.model.hsdf import HsdfGraph, HsdfNode, indexed_actors, unfold
 from safesadf.model.problem import Problem
@@ -59,6 +60,15 @@ BLOCKS = ("pattern", "binding", "priority", "mode", "recovery")
 RECOVERY_CHOICES = ("genes", "rule")
 """How the decoder finds recovery slots: from the recovery genes, or by a
 fixed rule without genes (docs/design.md#fixed-recovery-rule)."""
+CONSTRAINT_HANDLING = ("decoder", "repair", "penalty")
+"""How the rules on bindings are handled: the gene picks among the slots that
+keep them; a gene that picks another slot is moved to the nearest of those; or
+the gene picks any slot and the broken rules are counted
+(docs/design.md#other-constraint-handling)."""
+SYMMETRY_CHOICES = ("none", "card_type", "template_type")
+"""Which unused core slots count as one candidate: none; those of one type on
+one card; also those on unused cards of one template
+(docs/design.md#interchangeable-core-slots)."""
 
 
 def key_index(key: float, n: int) -> int:
@@ -200,18 +210,25 @@ class Layout:
 
 
 def _alleles(problem: Problem, sup: Superposition, app: str, actor: str,
-             scenarios: tuple[str | None, ...], patterns: tuple[str, ...]
+             scenarios: tuple[str | None, ...], patterns: tuple[str, ...], always_firing: bool
              ) -> tuple[tuple[PatternChoice, ...], list[str]]:
     """The alleles of an actor: the variants of its admissible patterns that
     can be placed with every WCET key that their modes use in the
     ``scenarios`` that hold the actor, and a note per variant that cannot
-    (docs/design.md#variants-of-a-pattern)."""
+    (docs/design.md#variants-of-a-pattern). With ``always_firing``, a pattern
+    that has variants in which every role fires offers only those
+    (docs/design.md#always-firing-baseline)."""
     shared = scenarios[0] if len(scenarios) == 1 else scenarios
     found: list[PatternChoice] = []
     notes: list[str] = []
     for pid in patterns:
         template = sup.catalogue.pattern(pid)
-        for v in template.all_variants:
+        variants = template.all_variants
+        if always_firing:
+            roles = (OWNER, *(c.role for c in template.components))
+            variants = tuple(v for v in variants
+                             if all(v.nominal.state(r).kind == "on" for r in roles)) or variants
+        for v in variants:
             # admissible() has placed a template without modes in each scenario
             why = placement_obstacle(problem, app, actor, template, sup.faults, shared, v.id) \
                 if template.has_modes or len(scenarios) > 1 else None
@@ -227,10 +244,12 @@ def _alleles(problem: Problem, sup: Superposition, app: str, actor: str,
 
 
 def build_layout(problem: Problem, superposition: Superposition | None = None,
-                 recovery: str = "genes") -> Layout:
+                 recovery: str = "genes", always_firing: bool = False) -> Layout:
     """The genome layout of ``problem``. ``superposition`` is the problem's
     superposition; it is required when the problem has a pattern catalogue
-    and ignored otherwise. ``recovery`` is one of :data:`RECOVERY_CHOICES`."""
+    and ignored otherwise. ``recovery`` is one of :data:`RECOVERY_CHOICES`.
+    ``always_firing`` leaves out the variants with a standby role where the
+    pattern has a variant without one."""
     if recovery not in RECOVERY_CHOICES:
         raise ValueError(f"recovery {recovery!r} is not one of {list(RECOVERY_CHOICES)}")
     if problem.catalogue is not None and superposition is None:
@@ -259,7 +278,7 @@ def build_layout(problem: Problem, superposition: Superposition | None = None,
             app_sup = sups[present[0]]                      # slots are the same in each of them
             if app_sup is not None:
                 options, left_out = _alleles(problem, superposition, app, a.name, present,
-                                             app_sup.applicable[a.name])
+                                             app_sup.applicable[a.name], always_firing)
                 notes += left_out
             else:
                 options = (PatternChoice(NO_PATTERN, DEFAULT_VARIANT),)

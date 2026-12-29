@@ -67,13 +67,17 @@ Contents
   - [Tests of the decoder](#tests-of-the-decoder)
 - [Search](#search)
   - [Algorithm and objectives](#algorithm-and-objectives)
+  - [Algorithms](#algorithms)
   - [Constraint handling](#constraint-handling)
+  - [Other constraint handling](#other-constraint-handling)
+  - [Always-firing baseline](#always-firing-baseline)
   - [Operators](#operators)
   - [Evaluation in the search](#evaluation-in-the-search)
   - [Cache of analysis results](#cache-of-analysis-results)
   - [Reported designs and result files](#reported-designs-and-result-files)
   - [Reference runs](#reference-runs)
   - [Exhaustive reference](#exhaustive-reference)
+  - [Quality indicators](#quality-indicators)
 - [Independent checker](#independent-checker)
 - [Reuse from SafeDSE](#reuse-from-safedse)
 - [Known limitations](#known-limitations)
@@ -965,8 +969,8 @@ DeSyDe platform, which has no such attribute), and the memory of a core type
 whose modes carry different values (DeSyDe puts it on the modes) is the
 largest of them. A core model that appears twice must be declared identically.
 The symmetry classes of slots that SafeDSE computes for its constraint model
-are not carried over: the decoder offers interchangeable slots as separate
-candidates ([Interchangeable core slots](#interchangeable-core-slots)).
+are not carried over: by default the decoder offers interchangeable slots as
+separate candidates ([Interchangeable core slots](#interchangeable-core-slots)).
 
 ### WCET table and forbidden bindings
 
@@ -2054,18 +2058,42 @@ comparison isolates the choice.
 
 The cores of one type on identical cards (the six `cortexR` cores of three
 R-cards) are interchangeable: two designs that differ only by a renumbering of
-them have the same cost and period. The decoder nevertheless offers every
-admissible slot as a separate candidate. Offering one representative per
-class of interchangeable free slots would shorten the candidate lists and
-open cards in index order, but it makes the candidates of a node depend on
-which slots and cards every node placed before it used. A change of one
-binding gene then reassigns nodes of other actors as well. Without merging,
+them have the same cost and period. By default the decoder nevertheless offers
+every admissible slot as a separate candidate (`symmetry="none"`). Offering one
+representative per class of interchangeable free slots shortens the candidate
+lists and opens cards in index order, but it makes the candidates of a node
+depend on which slots and cards every node placed before it used. A change of
+one binding gene then reassigns nodes of other actors as well. Without merging,
 the candidates of a node depend only on the nodes of its own group (with
 promotion allowed), so changing one binding gene moves no node outside that
-group, which `tests/test_decoder.py` checks. A preliminary comparison of
-both variants, with a simple evolutionary algorithm on total cost, found
-SafeDSE's optima more often without merging. Equivalent designs remain
-distinct genotypes; the search can recognise them by their figures.
+group, which `tests/test_decoder.py` checks. A preliminary comparison of both
+variants, with a simple evolutionary algorithm on total cost, found SafeDSE's
+optima more often without merging. Equivalent designs remain distinct
+genotypes; the search can recognise them by their figures.
+
+The reduction is kept as a switch, to be compared properly
+(`--symmetry`, `Settings.symmetry`):
+
+| Value | Unused slots that count as one candidate |
+|---|---|
+| `none` (default) | none |
+| `card_type` | those of one core type on one card |
+| `template_type` | those of one core type on one card, and those of one core type on the unused cards of one template |
+
+- **Only unused slots.** A slot that hosts a node, at home or after a loss, is
+  a candidate of its own.
+- **The first admissible one stands for the class**, after the lookahead, so
+  that the reduction removes no kind of core that was on offer. Cards and
+  cores are then opened in index order.
+- **Modes are not part of the class.** The mode gene of a slot decides its
+  mode, and the gene of the slot that stands for a class takes every mode, so
+  no design is lost over all genomes. Where the WCET table has an entry for
+  one mode of a core type only, the first *admissible* slot is not always the
+  first unused one, and a few genomes give a renumbered twin of a design.
+- **Checked against the enumeration.** On `data/tiny/duplex.yaml`, 20,000
+  random genomes with `template_type` reach the 600 designs that the
+  [exhaustive reference](#exhaustive-reference) lists with symmetry, and no
+  other; without reduction they reach all 1200.
 
 ### Violations of the decoder
 
@@ -2084,7 +2112,9 @@ some slot that meets it, which the decoder checks when it is built, together
 with the absence of dependency cycles without initial tokens; a problem that
 fails either check is an input error. The broken rules are reported as
 `Violation`s of the node: `placement` (amount: the number of relations
-broken), `promotion` and `wcet` (amount 1). A design with violations is
+broken), `promotion` and `wcet` (amount 1); `sil`, a core type that cannot be
+certified to the node's SIL, occurs only with the constraint handling
+[`penalty`](#other-constraint-handling). A design with violations is
 infeasible: the search ranks it by its violations and does not evaluate it,
 since the evaluator rejects a binding without WCET entry or a forbidden
 promotion. Random genomes on the problems in `data/` gave no violation; the
@@ -2186,8 +2216,7 @@ non-dominated feasible designs, each re-validated by the independent checker.
 ### Algorithm and objectives
 
 - **NSGA-II** for two or three objectives, as is usual in this community;
-  other algorithms are an experiment of their own and can use
-  `SearchProblem` unchanged.
+  two other [algorithms](#algorithms) can be chosen to compare.
 - **Objectives.** Total cost and the worst period over the applications by
   default; any of total, hardware, development and promotion cost, period and
   number of used cores can be chosen (`METRICS`), which covers the metric
@@ -2208,6 +2237,33 @@ non-dominated feasible designs, each re-validated by the independent checker.
   cache: the budget measures the search's effort, not the analysis time, and
   stays comparable with algorithms that do not cache.
 
+### Algorithms
+
+*Implemented* (`search/algorithms.py`, `--algorithm`, `Settings.algorithm`):
+`nsga2` (default), `nsga3` and `sms-emoa`, pymoo's implementations. All three
+use the same [operators](#operators), remove duplicates the same way, breed as
+many offspring per generation as the population holds, and handle the
+constraints by dominance ([below](#constraint-handling)). Their selection of
+parents and survivors is pymoo's, with these exceptions and choices:
+
+- **NSGA-III's tournament** is written anew, with pymoo's rule: the smaller
+  violation wins, anything else is drawn at random. pymoo 0.6.2 draws equal
+  violations from a new, unseeded generator, so that a run would not repeat
+  from its seed. Violations tie often, because a broken rule counts 1.
+- **SMS-EMOA's normalisation** takes ideal and nadir from the feasible members
+  that are ranked (`normalize=False`). With `True`, pymoo takes them from the
+  whole population. A design that was not evaluated has infinite objectives;
+  the nadir is then infinite, every feasible design maps to 0, all hypervolume
+  contributions are equal and the selection degenerates.
+- **SMS-EMOA is generational** here, as pymoo's default is, and not the
+  steady-state form of the original algorithm: a generation of offspring is
+  evaluated at once by the worker processes.
+- **NSGA-III's reference directions** are Das and Dennis's, in the finest
+  partitioning with no more directions than the population (50 for two
+  objectives and a population of 50, 45 for three).
+- **One objective** is allowed for NSGA-II only; the other two are
+  multi-objective methods.
+
 ### Constraint handling
 
 pymoo's constrained dominance: a feasible design dominates an infeasible one,
@@ -2222,6 +2278,7 @@ one entry per kind of violation (`CONSTRAINTS`), feasible when all are 0:
 | `memory` | sum over the used cores of `(used − capacity) / capacity` where the memory is exceeded |
 | `mode_period` | sum over the applications and post-fault modes of `(period − bound) / bound`, with the bound of the service that the application delivers in the mode ([Per-mode timing](#per-mode-timing)) |
 | `latency` | sum over the applications and fault units of `(latency − T) / T`, with the process safety time T, where the takeover comes too late ([Takeover latency](#takeover-latency)) |
+| `sil` | nodes on a core type that cannot be certified to their SIL; only with the handling [`penalty`](#other-constraint-handling) |
 
 - **Relative excess** makes periods and memory sizes of different
   magnitudes comparable, so that pymoo's sum of the entries does not let
@@ -2234,9 +2291,64 @@ one entry per kind of violation (`CONSTRAINTS`), feasible when all are 0:
   on a small problem built for the purpose.
 - **One entry per kind, not per mode.** The number of health modes and fault
   units changes from binding to binding, while pymoo needs a vector of fixed
-  length; the sum also counts how many modes miss their bound. The last two
-  entries are 0 for static designs, so their total violation, and with it
-  the search on problems without modes, is unchanged.
+  length; the sum also counts how many modes miss their bound.
+  `mode_period` and `latency` are 0 for static designs.
+
+### Other constraint handling
+
+*Implemented* (`--constraint-handling`, `Settings.constraint_handling`). The
+decoder's candidates keep the placement relations, the SIL ceilings, the WCET
+table and the promotion rule. Two common alternatives can be run instead, to
+measure what the decoder is worth:
+
+| Value | A binding or recovery gene | A broken rule |
+|---|---|---|
+| `decoder` (default) | picks among the candidates of the node | only when a node has no candidate ([Violations of the decoder](#violations-of-the-decoder)) |
+| `repair` | picks among all slots; a pick that is no candidate is replaced by the nearest candidate, and the gene is rewritten to it | as with `decoder` |
+| `penalty` | picks among all slots, and the node stays there | counted |
+
+- **The same genome, operators and algorithm**, and the same static orders by
+  list scheduling (no encoding here can give a deadlocking order). "All slots"
+  means all that exist: after a loss, the surviving ones. With a
+  [symmetry reduction](#interchangeable-core-slots), an unused slot stands for
+  its class.
+- **Timing and memory bounds** are handled alike in all three, by constrained
+  dominance. The comparison is about the rules on bindings only.
+- **Repair** takes, of the candidates, the one picked, else one that is
+  interchangeable with it (under a symmetry reduction), else the one with the
+  smallest distance in slot number, the lower of two. No modulo: a gene that
+  is admissible stays, and one that is not moves as little as possible. The
+  rewritten gene is the centre of the slot's share of [0, 1], and the genome
+  with it replaces the offspring before it is evaluated (`GenomeRepair`), so
+  that children inherit the slot their parent used. A repair that does not
+  write back would only be another decoder, which counts from another end.
+  Repair uses the decoder's candidates, lookahead included.
+- **Penalty without a weight.** A node on a core without a WCET entry has no
+  execution time, so the design has no period to which a penalty could be
+  added. A design that breaks a rule is therefore not analysed, has infinite
+  objectives, and is ranked by the sum of its violations alone, behind every
+  design that breaks none: the parameter-less penalty of Deb (2000). The
+  violations are the relations broken (each counted once), and 1 per node for
+  the promotion rule, the SIL ceiling or a missing WCET entry. Random genomes
+  then almost never give a valid design on larger problems (none of 150 on
+  `rasta_fm_both3`), so the search has to find its way there by the count of
+  broken rules.
+- **Recovery by the [fixed rule](#fixed-recovery-rule)** has no genes and
+  stays constructive under every handling.
+- **The checker agrees.** A test decodes random genomes under every handling
+  and symmetry, and the independent checker rejects exactly the designs with
+  violations, timing bounds aside.
+
+### Always-firing baseline
+
+*Implemented* (`--always-firing`, `Settings.always_firing`). To measure what
+standby buys, the same search without it: a pattern that has variants in
+which every role fires with its own execution time offers only those (the hot
+standby of the duplex, the dual 2-of-2 and the degraded fallback). The warm and
+cold variants are left out. The patterns and their placement rules are the
+same, so the coverage is equal. A pattern that has no such variant keeps what
+it has: the recovery block's alternate never runs before a fault, and dropping
+the pattern would change what protects the actor, not how.
 
 ### Operators
 
@@ -2464,6 +2576,25 @@ within a tolerance.
 With 3000 evaluations of at most 1200 designs these runs show that the parts
 fit together, not that the search is efficient; for that see the
 [reference runs](#reference-runs).
+
+### Quality indicators
+
+*Implemented* (`search/indicators.py`). Methods are compared by pymoo's
+hypervolume and IGD+ of their fronts against one reference front: the exact
+front where the [enumeration](#exhaustive-reference) gives one, else the
+non-dominated union of all runs compared (`reference_front`).
+
+- **Normalised objectives.** The reference front's least value of each
+  objective maps to 0 and its largest to 1; otherwise a cost in thousands would
+  hide a risk figure of 1e-6. An objective with one value on the whole
+  reference front is measured relative to that value.
+- **Reference point** of the hypervolume: 1.1 in every objective, so that the
+  ends of the reference front count. Points beyond it contribute nothing.
+- **At a budget.** `read_front(run_dir, evaluations)` gives the front of the
+  first evaluations of a run, from its evaluation log, so that one long run
+  yields the figures at every smaller budget.
+- **Not in the result files of a run**, because the reference front is a
+  property of the comparison, not of the run.
 
 ---
 
@@ -2816,7 +2947,7 @@ reason as above.
   For a self-loop on an owner with
   an explicit voter, the superposition and the documented rule differ
   ([Independent checker](#independent-checker)).
-- The decoder offers interchangeable core slots separately, so equivalent
+- By default the decoder offers interchangeable core slots separately, so equivalent
   designs are distinct genotypes
   ([Interchangeable core slots](#interchangeable-core-slots)). Its lookahead
   stays within one actor copy; a node whose candidates are removed by the
@@ -2824,8 +2955,8 @@ reason as above.
   bound against a rule and reported as a violation.
 - All health scenarios of a decoded design share one base order per core
   ([Health scenarios of a decoded design](#health-scenarios-of-a-decoded-design)).
-- The search uses NSGA-II only. Its operator
-  settings were chosen on two SafeDSE instances
+- The operator
+  settings were chosen for NSGA-II with the decoder on two SafeDSE instances
   ([Reference runs](#reference-runs)); they are defaults, not tuned per
   problem, and find the optimum of `rasta_nvp` in only half of the runs at
   30,000 evaluations. A cached design is not analysed again within a run, but nothing

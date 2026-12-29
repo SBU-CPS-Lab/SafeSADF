@@ -211,12 +211,13 @@ def test_constraint_vector_normalises_the_excess() -> None:
                     costs=Costs(0, 0, 0, 0, 0), memory={3: (150, 100)},
                     violations=(Violation("period", "a_sobel", 0.5 * bound),
                                 Violation("memory", "slot 3", 50)))
-    assert constraint_vector(problem, (), ev) == (0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0)
+    assert constraint_vector(problem, (), ev) == (0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0)
     decoder = (Violation("placement", "x", 2.0), Violation("wcet", "y", 1.0),
                Violation("placement", "z", 1.0))
-    assert constraint_vector(problem, decoder, None) == (3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    assert constraint_vector(problem, decoder, None) == (3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert constraint_vector(problem, (Violation("sil", "x", 1.0),), None)[-1] == 1.0
     assert CONSTRAINTS == ("placement", "promotion", "wcet", "period", "memory",
-                           "mode_period", "latency")
+                           "mode_period", "latency", "sil")
 
 
 def _forbidden_promotion() -> Problem:
@@ -240,7 +241,7 @@ def test_a_design_with_decoder_violations_is_not_evaluated() -> None:
     o = w.outcome([0.5] * w.decoder.layout.size)
     assert not o.evaluated and not o.feasible
     assert o.objectives == (math.inf, math.inf)
-    assert o.constraints == (0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert o.constraints == (0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     assert o.violations == (Violation("promotion", "app.y", 1.0),)
     with SearchProblem(_forbidden_promotion(), backend=ExactBackend) as sp:
         out = sp.evaluate(np.full((3, sp.n_var), 0.5), return_as_dictionary=True)

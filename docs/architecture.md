@@ -71,10 +71,12 @@ here but not written.
 | `evaluate/analysis.py` | analysis of one design with health scenarios: timing, costs and memory over the bound nodes, idle ones included, risk; the evaluation file with mode periods, latencies and the risk figure | done |
 | `evaluate/risk.py` | risk figure: a Markov chain per application over the health modes (failure rates per fault unit, coverage, common cause, takeover latency against the process safety time, optional repair and proof tests), PFH over the mission time | done |
 | `search/objectives.py` | metrics that can be objectives, the constraint vector (one entry per kind of violation, normalised), `Outcome`, design digest | done |
-| `search/operators.py` | block crossover (actor units, priority and mode genes), block mutation with join, duplicates by decoded design | done |
+| `search/operators.py` | block crossover (actor units, priority and mode genes), block mutation with join, duplicates by decoded design, write-back of repaired genes | done |
 | `search/problem.py` | `Worker` (decode and evaluate one genome), `SearchProblem` (the pymoo problem: per-run cache by design digest, process pool) | done |
 | `search/exhaustive.py` | every design of a tiny problem, its exact front and result files | done |
-| `search/run.py` | seeded NSGA-II runs: reported front, re-evaluation and checker of every reported design, result files | done |
+| `search/algorithms.py` | NSGA-II, NSGA-III and SMS-EMOA with the shared operators | done |
+| `search/indicators.py` | hypervolume and IGD+ against a reference front; the front of a run at a budget | done |
+| `search/run.py` | seeded runs and their switches: reported front, re-evaluation and checker of every reported design, result files | done |
 | `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, period of a region, per-scenario period, deadlock, latency of a scenario sequence against a reference period; plain-data input | done |
 | `check/inputs.py`, `check/files.py` | the checker's own readers of the problem file and every input format (templates with modes, fault units, loss reactions, per-mode bounds, FSM-SADF applications), of the design file and of the evaluation file | done |
 | `check/structure.py` | the checker's own admissibility, slot layout, direct application of the chosen patterns, repetition vector and unfolding | done |
@@ -206,10 +208,13 @@ costs(problem, cores, demands, patterns) -> Costs
 implemented_sil(demand, core_config, allow_promotion=True) -> int
 
 # decode/ (docs/design.md#genome-and-decoder)
-Decoder(problem, superposition=None, recovery="genes" | "rule")
+Decoder(problem, superposition=None, recovery="genes" | "rule",
+        constraint_handling="decoder" | "repair" | "penalty",
+        symmetry="none" | "card_type" | "template_type", always_firing=False)
                                                        # raises InputError if no genome can be decoded
-Decoder.layout -> Layout; Decoder.decode(genome) -> Decoded(design, violations)
-decode(problem, genome, superposition=None, recovery="genes") -> Decoded # a Decoder for one genome
+Decoder.layout -> Layout; Decoder.decode(genome) -> Decoded(design, violations, genome)
+                                              # genome: the repaired one, with "repair" only
+decode(problem, genome, superposition=None, recovery="genes", **switches) -> Decoded
 # genome: a sequence of layout.size reals in [0, 1]; ValueError otherwise; never fails within bounds
 Layout(patterns: (PatternGene(actor, options), ...), nodes: (NodeSlot, ...),
        modes: (ModeGene(slot, modes), ...), fixed: {actor: PatternChoice}, notes,
@@ -218,7 +223,7 @@ Layout(patterns: (PatternGene(actor, options), ...), nodes: (NodeSlot, ...),
 Layout.size, .lower, .upper, .names, .actors,
       .blocks: {"pattern"|"binding"|"priority"|"mode"|"recovery": slice}
 NodeSlot(name, app, node, parent, owner, copy, key, task_type, required, baseline, patterns, group)
-build_layout(problem, superposition=None, recovery="genes") -> Layout; key_index(key, n) -> int   # floor(key * n), capped
+build_layout(problem, superposition=None, recovery="genes", always_firing=False) -> Layout; key_index(key, n) -> int   # floor(key * n), capped
 Decoder.placement(alleles, mode), .dependencies(alleles, active), .assemble(alleles, mode, orders)
                                                        # the decoder's steps, used by the enumeration
 provision(problem, slot, mode, demands) -> CoreConfig  # rule 2; promotion versus partitioning
@@ -346,20 +351,22 @@ scenario_orders(model, base: {slot: (app.copy, ...)} | (app.copy, ...))
 # search/ (docs/design.md#search)
 Settings(evaluations=10000, pop_size=100, seed=1, objectives=("total_cost", "period"),
          workers=1, crossover=0.9, mutation={block: rate}, sigma=0.1, join=0.5,
-         analysis_cache=True, recovery="genes")
+         analysis_cache=True, recovery="genes", algorithm="nsga2",
+         constraint_handling="decoder", symmetry="none", always_firing=False)
 run(problem_path, settings=Settings(), out=None, backend=None, check=True) -> RunResult
 RunResult(settings, problem, front: (FrontMember, ...), evaluations, analysed, feasible,
           seconds, out).best(objective), .checked
 FrontMember(rank, digest, evaluation, objectives, design: Design,
             figures: Evaluation | Analysis, check_ok)
 SearchProblem(problem_path | Problem, objectives, backend=None, workers=1, analysis_cache=True,
-              recovery="genes")                          # pymoo;
-    .cache: {digest: Outcome}, .genome: {digest: genome}, .log: [LogEntry], .digests(X), .close()
-Worker(problem, objectives, backend=None, analysis_cache=True, recovery="genes").decode(g),
+              **switches)                                # pymoo; switches: the Decoder's
+    .cache: {digest: Outcome}, .genome: {digest: genome}, .log: [LogEntry], .digests(X), .close(),
+    .repaired(X) -> X
+Worker(problem, objectives, backend=None, analysis_cache=True, **switches).decode(g),
     .evaluate(decoded, full=False), .rate(decoded) -> Outcome, .outcome(g) -> Outcome
 Outcome(digest, objectives, constraints, violations, evaluated).feasible, .violation
 METRICS: {name: (Evaluation | Analysis, Design) -> float}   # total_cost, period, pfh, ...
-CONSTRAINTS = (placement, promotion, wcet, period, memory, mode_period, latency)
+CONSTRAINTS = (placement, promotion, wcet, period, memory, mode_period, latency, sil)
 check_metrics(problem, names)                         # InputError when an objective lacks its inputs
 enumerate_designs(problem | Decoder, symmetry=True) -> Iterator[Design]
 exhaustive(problem_path, objectives, out=None, keep="front" | "all", symmetry=True, workers=1,
@@ -368,19 +375,20 @@ ExhaustiveResult(problem, objectives, symmetry, designs, feasible,
                  members: (ExhaustiveMember, ...), out).front, .checked   # LimitExceeded beyond limit
 constraint_vector(problem, decoder_violations, evaluation) -> tuple[float, ...]
 BlockCrossover(layout, prob, swap=0.5), BlockMutation(layout, rates, sigma, join),
-DesignDuplicates(keys), crossover_units(layout), non_dominated(points) -> [index]
+DesignDuplicates(keys), GenomeRepair(repaired), crossover_units(layout),
+non_dominated(points) -> [index]
+# search/algorithms.py, search/indicators.py (docs/design.md#algorithms, #quality-indicators)
+build_algorithm(name, n_obj, pop_size, **operators), ALGORITHMS: {name: shown name}
+read_front(run_dir, evaluations=None) -> (objective names, points), reference_front(fronts)
+hypervolume(points, reference, margin=0.1), igd_plus(points, reference)
 # backend: a picklable callable without arguments returning an AnalysisBackend; None: SDF3
 safesadf search PROBLEM --out DIR [--seeds 1-10] [--evaluations N] [--pop-size N]
                 [--objectives a,b] [--workers N] [--mutation BLOCK=R] [--join P] [--no-check]
-                [--no-analysis-cache] [--recovery genes|rule]
+                [--no-analysis-cache] [--recovery genes|rule] [--algorithm nsga2|nsga3|sms-emoa]
+                [--constraint-handling decoder|repair|penalty]
+                [--symmetry none|card_type|template_type] [--always-firing]
 safesadf analyse PROBLEM DESIGN [--evaluation OUT] [--json OUT] [--check] [--no-latency]
                  [--no-risk]                     # exit status 0, 1 (violation, check), 2 (input)
-```
-
-Planned:
-
-```python
-search with other algorithms and constraint handling (experiment switches)
 ```
 
 ### Genome

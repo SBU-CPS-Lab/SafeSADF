@@ -40,19 +40,20 @@ class Worker:
     """Decoder and evaluator of one problem.
 
     With ``analysis_cache`` the worker analyses each scenario model once
-    (docs/design.md#cache-of-analysis-results). ``recovery`` is the decoder's
-    way to find recovery slots, ``genes`` or ``rule``. Raises
+    (docs/design.md#cache-of-analysis-results). ``switches`` are the decoder's
+    keyword arguments ``recovery``, ``constraint_handling``, ``symmetry`` and
+    ``always_firing``. Raises
     :class:`~safesadf.model.errors.InputError` when the problem lacks an
     input that an objective needs.
     """
 
     def __init__(self, problem: Problem, objectives: Sequence[str] = DEFAULT_OBJECTIVES,
                  backend: BackendFactory | None = None, analysis_cache: bool = True,
-                 recovery: str = "genes") -> None:
+                 **switches) -> None:
         self.problem = problem
         self.objectives = metric_names(objectives)
         check_metrics(problem, self.objectives)
-        self.decoder = Decoder(problem, recovery=recovery)
+        self.decoder = Decoder(problem, **switches)
         self.kernel = Evaluator(None if backend is None else backend()).backend
         self.backend = CachingBackend(self.kernel) if analysis_cache else self.kernel
         self.evaluator = Evaluator(self.backend)
@@ -104,9 +105,10 @@ _worker: Worker | None = None
 
 def _start(problem_path: str, objectives: tuple[str, ...],
            backend: BackendFactory | None, analysis_cache: bool,
-           recovery: str = "genes") -> None:
+           switches: dict | None = None) -> None:
     global _worker
-    _worker = Worker(load_problem(problem_path), objectives, backend, analysis_cache, recovery)
+    _worker = Worker(load_problem(problem_path), objectives, backend, analysis_cache,
+                     **(switches or {}))
 
 
 def _rate(design: str) -> Outcome:
@@ -123,6 +125,18 @@ def _outcome(genome: list[float]) -> Outcome:
 def _digest(genome: list[float]) -> str:
     assert _worker is not None, "worker process not initialised"
     return digest(_worker.decode(genome).design)
+
+
+def _repaired(worker: Worker, genome: list[float]) -> tuple[tuple[float, ...], str]:
+    """The repaired form of a genome and the digest of its design."""
+    decoded = worker.decode(genome)
+    assert decoded.genome is not None, "only the constraint handling 'repair' returns genomes"
+    return decoded.genome, digest(decoded.design)
+
+
+def _repair(genome: list[float]) -> tuple[tuple[float, ...], str]:
+    assert _worker is not None, "worker process not initialised"
+    return _repaired(_worker, genome)
 
 
 @dataclass(frozen=True)
@@ -143,14 +157,17 @@ class SearchProblem(PymooProblem):
     0).
 
     ``workers`` > 1 evaluates in that many processes, which then read the
-    problem from ``problem_path``. Use it as a context manager, or call
+    problem from ``problem_path``. ``switches`` are the decoder's, as for
+    :class:`Worker`; with ``constraint_handling="repair"``, pass
+    :meth:`repaired` to the algorithm as
+    :class:`~safesadf.search.operators.GenomeRepair`. Use it as a context manager, or call
     :meth:`close`, so that the pool is shut down.
     """
 
     def __init__(self, problem: str | Path | Problem,
                  objectives: Sequence[str] = DEFAULT_OBJECTIVES,
                  backend: BackendFactory | None = None, workers: int = 1,
-                 analysis_cache: bool = True, recovery: str = "genes") -> None:
+                 analysis_cache: bool = True, **switches) -> None:
         if isinstance(problem, Problem):
             if workers > 1:
                 raise ValueError("evaluation in worker processes needs the problem file's path")
@@ -159,7 +176,7 @@ class SearchProblem(PymooProblem):
         else:
             self.path = str(problem)
             loaded = load_problem(self.path)
-        self.worker = Worker(loaded, objectives, backend, analysis_cache, recovery)
+        self.worker = Worker(loaded, objectives, backend, analysis_cache, **switches)
         self.objectives = self.worker.objectives
         layout = self.worker.decoder.layout
         super().__init__(n_var=layout.size, n_obj=len(self.objectives),
@@ -169,11 +186,12 @@ class SearchProblem(PymooProblem):
         if workers > 1:
             self._pool = ProcessPoolExecutor(
                 max_workers=workers, initializer=_start,
-                initargs=(self.path, self.objectives, backend, analysis_cache, recovery))
+                initargs=(self.path, self.objectives, backend, analysis_cache, switches))
         self.cache: dict[str, Outcome] = {}
         self.genome: dict[str, tuple[float, ...]] = {}   # digest -> first genome giving it
         self.log: list[LogEntry] = []
         self._digest: dict[bytes, str] = {}
+        self._repair: dict[bytes, np.ndarray] = {}
         self._batches = 0
 
     @property
@@ -193,6 +211,21 @@ class SearchProblem(PymooProblem):
                 self.worker.decode(g).design))):
             self._digest[k] = d
         return [self._digest[k] for k in keys]
+
+    def repaired(self, X: np.ndarray) -> np.ndarray:
+        """The repaired forms of the genomes (rows of ``X``), with the
+        constraint handling ``repair``; their digests are remembered, so that
+        :meth:`digests` does not decode them again."""
+        X = np.atleast_2d(np.asarray(X, dtype=float))
+        keys = [x.tobytes() for x in X]
+        todo = {k: x for k, x in zip(keys, X) if k not in self._repair}
+        genomes = [list(map(float, x)) for x in todo.values()]
+        found = self._map(_repair, genomes, lambda g: _repaired(self.worker, g))
+        for k, (genome, d) in zip(todo, found):
+            new = np.array(genome, dtype=float)
+            self._repair[k] = self._repair[new.tobytes()] = new
+            self._digest[new.tobytes()] = d
+        return np.array([self._repair[k] for k in keys])
 
     def _map(self, fn, genomes: list[list[float]], local) -> list:
         if self._pool is None or len(genomes) < 2:

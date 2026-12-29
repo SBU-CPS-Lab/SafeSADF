@@ -43,9 +43,12 @@ _COSTS = ("total_cost", "hardware_cost", "development_cost", "promotion_cost")
 DEFAULT_OBJECTIVES = ("total_cost", "period")
 
 #: The kinds of violation, in the order of the constraint vector: the
-#: decoder's broken rules, then the evaluation's bounds; the last two only
-#: occur in designs with health scenarios.
-CONSTRAINTS = ("placement", "promotion", "wcet", "period", "memory", "mode_period", "latency")
+#: decoder's broken rules, then the evaluation's bounds. ``mode_period`` and
+#: ``latency`` only occur in designs with health scenarios; ``sil``, a broken
+#: rule too, only with the constraint handling ``penalty``.
+CONSTRAINTS = ("placement", "promotion", "wcet", "period", "memory", "mode_period", "latency",
+               "sil")
+_DECODER_RULES = ("placement", "promotion", "wcet", "sil")
 
 
 def metric_names(names: Sequence[str]) -> tuple[str, ...]:
@@ -84,7 +87,7 @@ def constraint_vector(problem: Problem, violations: Sequence[Violation],
     """One entry per kind of :data:`CONSTRAINTS`; 0 when nothing of that kind
     is broken, otherwise positive:
 
-    - placement, promotion, wcet: the decoder's amounts (rules broken);
+    - placement, promotion, wcet, sil: the decoder's amounts (rules broken);
     - period: the sum over applications of the excess over the bound,
       relative to the bound;
     - memory: the sum over cores of the excess over the capacity, relative
@@ -97,7 +100,7 @@ def constraint_vector(problem: Problem, violations: Sequence[Violation],
     """
     out = dict.fromkeys(CONSTRAINTS, 0.0)
     for v in violations:
-        if v.kind not in ("placement", "promotion", "wcet"):
+        if v.kind not in _DECODER_RULES:
             raise ValueError(f"unexpected decoder violation {v}")
         out[v.kind] += float(v.amount)
     if evaluation is not None:

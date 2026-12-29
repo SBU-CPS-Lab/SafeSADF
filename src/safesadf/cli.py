@@ -18,8 +18,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from safesadf.decode.layout import BLOCKS, RECOVERY_CHOICES
+from safesadf.decode.layout import (BLOCKS, CONSTRAINT_HANDLING, RECOVERY_CHOICES,
+                                    SYMMETRY_CHOICES)
 from safesadf.model.errors import InputError
+from safesadf.search.algorithms import ALGORITHMS
 from safesadf.search.objectives import DEFAULT_OBJECTIVES, METRICS
 from safesadf.search.operators import DEFAULT_MUTATION
 from safesadf.search.run import RunResult, Settings, run
@@ -55,9 +57,9 @@ def _rate(text: str) -> tuple[str, float]:
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="safesadf", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
-    s = sub.add_parser("search", help="search a problem with NSGA-II",
-                       description="Search a problem with NSGA-II and report the "
-                                   "non-dominated feasible designs.")
+    s = sub.add_parser("search", help="search a problem",
+                       description="Search a problem with an evolutionary algorithm and "
+                                   "report the non-dominated feasible designs.")
     s.add_argument("problem", type=Path, help="problem file (docs/inputs.md#problem-file)")
     s.add_argument("--out", type=Path, required=True,
                    help="directory for the result files; with several seeds one "
@@ -85,6 +87,19 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--recovery", choices=RECOVERY_CHOICES, default=Settings.recovery,
                    help="where nodes continue that recover after a loss: evolved by genes or "
                         f"set by a fixed rule (default {Settings.recovery})")
+    s.add_argument("--algorithm", choices=tuple(ALGORITHMS), default=Settings.algorithm,
+                   help=f"default {Settings.algorithm}")
+    s.add_argument("--constraint-handling", choices=CONSTRAINT_HANDLING,
+                   default=Settings.constraint_handling,
+                   help="how the rules on bindings are kept: by the decoder's candidates, by "
+                        "repairing the genome, or only by penalising broken rules "
+                        f"(default {Settings.constraint_handling})")
+    s.add_argument("--symmetry", choices=SYMMETRY_CHOICES, default=Settings.symmetry,
+                   help="count interchangeable unused core slots as one candidate "
+                        f"(default {Settings.symmetry})")
+    s.add_argument("--always-firing", action="store_true",
+                   help="baseline without standby: use the variants in which every role fires "
+                        "where a pattern has one")
     s.add_argument("--no-analysis-cache", action="store_true",
                    help="analyse every scenario model again (same results, slower)")
     s.add_argument("--no-check", action="store_true",
@@ -115,7 +130,9 @@ def search(args: argparse.Namespace) -> int:
                              workers=args.workers, crossover=args.crossover,
                              mutation=dict(args.mutation), sigma=args.sigma,
                              join=args.join, analysis_cache=not args.no_analysis_cache,
-                             recovery=args.recovery)
+                             recovery=args.recovery, algorithm=args.algorithm,
+                             constraint_handling=args.constraint_handling,
+                             symmetry=args.symmetry, always_firing=args.always_firing)
                     for k in args.seeds]
     except ValueError as e:
         print(f"safesadf search: {e}", file=sys.stderr)

@@ -484,7 +484,7 @@ the same figures as an `Analysis`.
 
 ### Searching
 
-`safesadf search` searches a problem with NSGA-II for a budget of
+`safesadf search` searches a problem, by default with NSGA-II, for a budget of
 evaluations, reports the non-dominated feasible designs, has the independent
 checker re-validate each of them and writes the result files
 ([design.md](design.md#search), formats in
@@ -511,6 +511,10 @@ checker re-validate each of them and writes the result files
 | `--join P` | probability that a mutated binding (or recovery) gene copies the key of another one (default 0.5) |
 | `--recovery genes\|rule` | where the nodes continue that recover after a loss: evolved by genes, or set by a fixed rule (default `genes`); no effect when no actor recovers ([design.md](design.md#recovery-genes)) |
 | `--sigma S` | standard deviation of a priority mutation (default 0.1) |
+| `--algorithm A` | `nsga2` (default), `nsga3` or `sms-emoa`; the last two need at least two objectives ([design.md](design.md#algorithms)) |
+| `--constraint-handling H` | `decoder` (default), `repair` or `penalty` ([design.md](design.md#other-constraint-handling)) |
+| `--symmetry S` | `none` (default), `card_type` or `template_type`: which unused core slots count as one candidate ([design.md](design.md#interchangeable-core-slots)) |
+| `--always-firing` | baseline without standby: of each pattern the variants in which every role fires, where it has one ([design.md](design.md#always-firing-baseline)) |
 | `--no-analysis-cache` | analyse every scenario model again; the results are the same ([design.md](design.md#cache-of-analysis-results)) |
 | `--no-check` | do not re-validate the reported designs |
 | `--quiet` | print only errors |
@@ -538,6 +542,38 @@ if __name__ == "__main__":          # needed with workers > 1: the worker proces
 
 `safesadf.search.SearchProblem` is the pymoo problem itself, for other pymoo
 algorithms; `safesadf.search.Worker` decodes and evaluates a single genome.
+Both take the decoder's switches as keyword arguments. An algorithm of your own
+with `constraint_handling="repair"` also needs
+`repair=GenomeRepair(problem.repaired)`.
+
+### Comparing methods
+
+The last four options of the table above, `--recovery` and `--join` select
+what a comparison varies. Each is a field of `Settings` with the same name
+(`--constraint-handling` is `constraint_handling`), and `run.json` records all
+of them. Every run is reproducible from its settings:
+
+```bash
+for h in decoder repair penalty; do
+  .venv/bin/safesadf search data/problems/rasta_fm_both3.yaml --out runs/$h \
+      --constraint-handling $h --seeds 1-30 --evaluations 30000 --workers 8
+done
+```
+
+```python
+from safesadf.search import hypervolume, igd_plus, read_front, reference_front
+
+runs = {h: [read_front(f"runs/{h}/seed-{k}")[1] for k in range(1, 31)]
+        for h in ("decoder", "repair", "penalty")}
+reference = reference_front(front for fronts in runs.values() for front in fronts)
+for h, fronts in runs.items():
+    print(h, [hypervolume(f, reference) for f in fronts], [igd_plus(f, reference) for f in fronts])
+```
+
+`read_front(run_dir, 5000)` gives the front of the first 5000 evaluations, and
+the share of feasible designs per generation follows from the columns
+`generation` and `feasible` of `evaluations.csv`
+([design.md](design.md#quality-indicators)).
 
 With a catalogue of patterns with modes, the search also chooses the variant
 of every pattern, and the period bounds of the post-fault modes and the

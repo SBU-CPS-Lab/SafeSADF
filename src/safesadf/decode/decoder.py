@@ -42,11 +42,21 @@ Decoding a genome (:mod:`safesadf.decode.layout`) takes seven steps:
    that fire. A node that fires in none of them is recorded as idle
    (docs/design.md#idle-nodes).
 
+Steps 3 and 4 describe the constraint handling ``decoder``. Two others exist
+to compare against it (docs/design.md#other-constraint-handling): with
+``repair`` a binding or recovery gene picks among all slots, a slot that is no
+candidate is replaced by the nearest candidate, and the genome so repaired is
+returned; with ``penalty`` the node stays on the slot picked and every rule it
+breaks is a violation. With a symmetry reduction, unused slots that are
+interchangeable count as one
+(docs/design.md#interchangeable-core-slots).
+
 When a node has no candidate, the decoder relaxes its rules and binds it
 anyway, at home as in a recovery, and reports what it broke as a
 :class:`~safesadf.design.Violation`:
 ``placement`` (amount: the relations broken), ``promotion`` or ``wcet``. The
-SIL ceiling of a core type is never relaxed. A design with violations is
+SIL ceiling of a core type is never relaxed, so only ``penalty`` reports
+``sil``. A design with violations is
 infeasible (docs/design.md#violations-of-the-decoder).
 
 Decoding is deterministic: the same genome gives the same design, in any
@@ -60,7 +70,8 @@ from copy import copy
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from safesadf.decode.layout import Layout, NodeSlot, build_layout, key_index
+from safesadf.decode.layout import (CONSTRAINT_HANDLING, SYMMETRY_CHOICES, Layout, NodeSlot,
+                                    build_layout, key_index)
 from safesadf.decode.provision import provision
 from safesadf.design import CoreConfig, Design, PatternChoice, Violation, split_node
 from safesadf.model.catalogue import OWNER
@@ -95,9 +106,12 @@ def combination(scenario: HealthScenario) -> Combination:
 @dataclass(frozen=True)
 class Decoded:
     """The design a genome decodes to, and the rules the decoder had to break
-    to build it (empty for every genome whose nodes all had candidates)."""
+    to build it (empty for every genome whose nodes all had candidates).
+    ``genome`` is set with the constraint handling ``repair`` only: the genome
+    whose binding and recovery genes pick the slots of the design."""
     design: Design
     violations: tuple[Violation, ...] = ()
+    genome: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -127,17 +141,29 @@ class Decoder:
 
     ``recovery`` selects how recovery slots are found: ``genes`` or ``rule``
     (docs/design.md#recovery-genes). It has no effect when no actor recovers.
+    ``constraint_handling`` is one of
+    :data:`~safesadf.decode.layout.CONSTRAINT_HANDLING`, ``symmetry`` one of
+    :data:`~safesadf.decode.layout.SYMMETRY_CHOICES`, and ``always_firing``
+    forces the variants without a standby role.
     """
 
     def __init__(self, problem: Problem, superposition: Superposition | None = None,
-                 recovery: str = "genes") -> None:
+                 recovery: str = "genes", constraint_handling: str = "decoder",
+                 symmetry: str = "none", always_firing: bool = False) -> None:
+        if constraint_handling not in CONSTRAINT_HANDLING:
+            raise ValueError(f"constraint handling {constraint_handling!r} is not one of "
+                             f"{list(CONSTRAINT_HANDLING)}")
+        if symmetry not in SYMMETRY_CHOICES:
+            raise ValueError(f"symmetry {symmetry!r} is not one of {list(SYMMETRY_CHOICES)}")
         self.problem = problem
         sup = None
         if problem.catalogue is not None:
             sup = superposition if superposition is not None else superpose(problem)
         self.superposition = sup
         self.recovery = recovery
-        self.layout: Layout = build_layout(problem, sup, recovery)
+        self.constraint_handling = constraint_handling
+        self.symmetry = symmetry
+        self.layout: Layout = build_layout(problem, sup, recovery, always_firing)
         self._names = self.layout.names
         nodes = self.layout.nodes
         slots = problem.platform.slots
@@ -326,17 +352,14 @@ class Decoder:
         # 3. placement
         placing = self.placement(alleles, mode)
         binding = x[blocks["binding"]]
+        repaired = list(x)
         violations: list[Violation] = []
         for group in self._groups:
             members = [i for i in group if active[i]]
             for pos, i in enumerate(members):
-                candidates = placing.candidates(i, members[pos + 1:])
-                if candidates:
-                    slot = candidates[key_index(binding[i], len(candidates))]
-                else:
-                    slot, broken = placing.relaxed(
-                        i, lambda slots, key=binding[i]: slots[key_index(key, len(slots))])
-                    violations.extend(broken)
+                slot, broken, repaired[blocks["binding"].start + i] = self._bind(
+                    placing, i, members[pos + 1:], binding[i])
+                violations.extend(broken)
                 placing.place(i, slot)
 
         # 4. and 5. recovery, then the static orders by list scheduling, per
@@ -348,7 +371,8 @@ class Decoder:
         if self.problem.modal:
             genes = dict(zip(layout.recovery, x[blocks["recovery"]]))
             health = self.health(alleles, {nodes[i].name: s for i, s in placing.placed.items()},
-                                 lambda loss: self._recover(loss, placing, genes, violations))
+                                 lambda loss: self._recover(loss, placing, genes, violations,
+                                                            repaired))
             combinations = list(dict.fromkeys(combination(s) for s in health.scenarios))
         orders: dict[Combination, BaseOrder] = {
             c: self.schedule(alleles, active, priority, dict(c)) for c in combinations}
@@ -359,13 +383,44 @@ class Decoder:
             orders = {(): per}
 
         # 6. and 7. provisioning, orders of the health scenarios
-        return Decoded(self.assemble(alleles, mode, orders, health), tuple(violations))
+        return Decoded(self.assemble(alleles, mode, orders, health), tuple(violations),
+                       tuple(repaired) if self.constraint_handling == "repair" else None)
+
+    def _bind(self, placing: _Placement, i: int, rest: Sequence[int], key: float
+              ) -> tuple[int, list[Violation], float]:
+        """The slot of node ``i`` by its gene ``key``, the rules that binding
+        it there breaks, and the key that the gene has afterwards (another one
+        only after a repair). ``rest`` are the later members of its group."""
+        if self.constraint_handling == "decoder":
+            def pick(slots: Sequence[int]) -> int:
+                return slots[key_index(key, len(slots))]
+        else:
+            every = placing.open                        # the gene picks among all slots
+            at = key_index(key, len(every))
+            wanted = every[at]
+            if self.constraint_handling == "penalty":
+                slot = placing.representative(wanted)
+                return slot, placing.broken(i, slot), key
+
+            def pick(slots: Sequence[int]) -> int:
+                # the slot picked or one like it, else the nearest, then the lower
+                return min(slots, key=lambda s: (not placing.alike(s, wanted),
+                                                 abs(every.index(s) - at), s))
+        candidates = placing.candidates(i, rest)
+        if candidates:
+            slot, broken = pick(candidates), []
+        else:
+            slot, broken = placing.relaxed(i, pick)
+        if self.constraint_handling == "repair" and slot != every[at]:
+            key = (every.index(slot) + 0.5) / len(every)
+        return slot, broken, key
 
     def _recover(self, loss: Loss, placing: _Placement, genes: Mapping[int, float],
-                 violations: list[Violation]) -> dict[str, int]:
+                 violations: list[Violation], repaired: list[float]) -> dict[str, int]:
         """The new slots of the nodes that the loss of a unit moves
         (docs/design.md#recovery-genes), placed group by group as at home.
-        What the decoder has to break is added to ``violations``."""
+        The broken rules are added to ``violations``, and repaired recovery
+        genes are written to the genome ``repaired``."""
         after = placing.without(loss.closed)
         moving = {self._index[c] for c in loss.copies}
         load: dict[int, int] = {}
@@ -374,25 +429,27 @@ class Decoder:
                 slot = after.placed.get(self._index[name])
                 if slot is not None:
                     load[slot] = load.get(slot, 0) + after.time(keys, slot)
+
+        def fixed(slots: Sequence[int]) -> int:
+            # a core in use, then the least loaded, then the first
+            return min(slots, key=lambda s: (not after.sils[s], load.get(s, 0), s))
+
         for group in self._groups:
             members = [i for i in group if i in moving]
             for pos, i in enumerate(members):
                 keys = loss.firing[self.layout.nodes[i].name]
-                if self.recovery == "rule":
-                    def pick(slots: Sequence[int]) -> int:
-                        # a core in use, then the least loaded, then the first
-                        return min(slots, key=lambda s: (not after.sils[s], load.get(s, 0), s))
+                if self.recovery == "rule":             # no gene: nothing to repair or punish
+                    candidates = after.candidates(i, members[pos + 1:])
+                    if candidates:
+                        slot, broken = fixed(candidates), []
+                    else:
+                        slot, broken = after.relaxed(i, fixed)
                 else:
-                    def pick(slots: Sequence[int], key: float = genes[i]) -> int:
-                        return slots[key_index(key, len(slots))]
-                candidates = after.candidates(i, members[pos + 1:])
-                if candidates:
-                    slot = pick(candidates)
-                else:
-                    slot, broken = after.relaxed(i, pick)
-                    violations.extend(Violation(v.kind, f"{v.subject} on loss of "
-                                                        f"{loss.unit.name}", v.amount)
-                                      for v in broken)
+                    gene = self.layout.blocks["recovery"].start + self.layout.recovery.index(i)
+                    slot, broken, repaired[gene] = self._bind(after, i, members[pos + 1:],
+                                                              genes[i])
+                violations.extend(Violation(v.kind, f"{v.subject} on loss of {loss.unit.name}",
+                                            v.amount) for v in broken)
                 after.place(i, slot)
                 load[slot] = load.get(slot, 0) + after.time(keys, slot)
         return {self.layout.nodes[i].name: after.placed[i] for i in moving}
@@ -443,7 +500,8 @@ class Decoder:
         relations = [[(r.partner, r.relation) for r in self._relations[i]
                       if alleles[r.owner].pattern in r.patterns] if active[i] else []
                      for i in range(len(self.layout.nodes))]
-        return _Placement(self.problem, self.layout.nodes, hosts, mode, relations)
+        return _Placement(self.problem, self.layout.nodes, hosts, mode, relations,
+                          self.symmetry)
 
     def dependencies(self, alleles: Mapping[str, PatternChoice], active: Sequence[bool],
                      scenarios: Mapping[str, str] = MappingProxyType({})
@@ -488,9 +546,10 @@ class Decoder:
         for slot in sorted({*bound, *guests}):
             demands = [self._node[name] for name in (*bound.get(slot, ()), *guests.get(slot, ()))]
             sils = {n.required for n in demands}
-            if (len(sils) > 1 and not problem.safety.allow_promotion
-                    and not problem.platform.slots[slot].core_type.partitionable):
-                # only after a promotion violation, which marks the design infeasible
+            core_type = problem.platform.slots[slot].core_type
+            if max(sils) > core_type.max_sil or (len(sils) > 1 and not core_type.partitionable
+                                                 and not problem.safety.allow_promotion):
+                # only after a sil or promotion violation, which marks the design infeasible
                 cores[slot] = CoreConfig(mode[slot], max(sils))
             else:
                 cores[slot] = provision(problem, slot, mode[slot], demands)
@@ -514,18 +573,24 @@ class Decoder:
 
 
 def decode(problem: Problem, genome: Sequence[float],
-           superposition: Superposition | None = None, recovery: str = "genes") -> Decoded:
-    """Decode one genome. To decode many, build a :class:`Decoder` once."""
-    return Decoder(problem, superposition, recovery).decode(genome)
+           superposition: Superposition | None = None, recovery: str = "genes",
+           **switches) -> Decoded:
+    """Decode one genome. To decode many, build a :class:`Decoder` once.
+    ``switches`` are its remaining keyword arguments."""
+    return Decoder(problem, superposition, recovery, **switches).decode(genome)
 
 
 class _Placement:
     """The bindings made so far while one genome is decoded. ``open`` are the
-    slots that a node may go to."""
+    slots that a node may go to; ``symmetry`` says which of the unused ones
+    count as one."""
 
     def __init__(self, problem: Problem, nodes: Sequence[NodeSlot],
                  hosts: Sequence[frozenset[tuple[str, str]]], mode: Sequence[str],
-                 relations: Sequence[Sequence[tuple[int, str]]]) -> None:
+                 relations: Sequence[Sequence[tuple[int, str]]],
+                 symmetry: str = "none") -> None:
+        self.symmetry = symmetry
+        self.templates = {f.index: f.template for f in problem.platform.fcrs}
         self.slots: tuple[Slot, ...] = problem.platform.slots
         self.open: tuple[int, ...] = tuple(range(len(self.slots)))
         self.wcet = problem.wcet
@@ -597,6 +662,49 @@ class _Placement:
                 return False
         return True
 
+    def offered(self, slots: list[int]) -> list[int]:
+        """``slots`` without the unused ones that are interchangeable with an
+        earlier one of the list (docs/design.md#interchangeable-core-slots)."""
+        if self.symmetry == "none":
+            return slots
+        cards = self._cards()
+        seen: set[tuple] = set()
+        out: list[int] = []
+        for s in slots:
+            if not self.sils[s]:
+                kind = self._kind(s, cards)
+                if kind in seen:
+                    continue
+                seen.add(kind)
+            out.append(s)
+        return out
+
+    def alike(self, a: int, b: int) -> bool:
+        """Whether two slots are one slot, or unused and interchangeable."""
+        if a == b:
+            return True
+        if self.symmetry == "none" or self.sils[a] or self.sils[b]:
+            return False
+        cards = self._cards()
+        return self._kind(a, cards) == self._kind(b, cards)
+
+    def representative(self, slot: int) -> int:
+        """The first open slot that is :meth:`alike` to ``slot``."""
+        return next(s for s in self.open if self.alike(s, slot))
+
+    def _cards(self) -> set[int]:
+        """The cards that hold a node."""
+        return {self.slots[s].fcr for s, sils in enumerate(self.sils) if sils}
+
+    def _kind(self, slot: int, cards: set[int]) -> tuple:
+        """What makes two unused slots interchangeable: core type and card,
+        or, with ``template_type``, the template of an unused card. Their
+        modes are not part of it: the mode genes decide those for any slot."""
+        card: object = self.slots[slot].fcr
+        if self.symmetry == "template_type" and card not in cards:
+            card = self.templates[card]
+        return (card, self.models[slot])
+
     def completion(self, rest: Sequence[int]) -> list[int] | None:
         """Slots for the nodes ``rest``, placed one after the other in slot
         order with backtracking, or ``None`` when they cannot be placed."""
@@ -645,8 +753,8 @@ class _Placement:
                     completable.append(slot)
                 self.unplace(i)
             if completable:
-                return completable
-        return found
+                found = completable
+        return self.offered(found)
 
     def relaxed(self, i: int, pick: Callable[[Sequence[int]], int]
                 ) -> tuple[int, list[Violation]]:
@@ -654,20 +762,26 @@ class _Placement:
         rules it breaks:
         first the placement relations and the promotion rule are dropped,
         then the WCET entry in the slot's mode. The SIL ceiling stays."""
-        n = self.nodes[i]
         found = [slot for slot in self.open if self.hosts_node(i, slot)]
-        wcet_ok = bool(found)
         if not found:
             found = [slot for slot in self.open
                      if any((self.models[slot], m.name) in self.hosts[i]
                             for m in self.slots[slot].core_type.modes)]
-        slot = pick(found)
+        slot = pick(self.offered(found))
+        return slot, self.broken(i, slot)
+
+    def broken(self, i: int, slot: int) -> list[Violation]:
+        """The rules that node ``i`` breaks on ``slot``, given the nodes
+        placed: the placement relations, the promotion rule, and the SIL
+        ceiling of the core type or else a missing WCET entry in the mode."""
+        n = self.nodes[i]
         broken: list[Violation] = []
         count = self.relations_broken(i, slot)
         if count:
             broken.append(Violation("placement", n.name, float(count)))
         if self.promotion_broken(i, slot):
             broken.append(Violation("promotion", n.name, 1.0))
-        if not wcet_ok:
-            broken.append(Violation("wcet", n.name, 1.0))
-        return slot, broken
+        if not self.hosts_node(i, slot):
+            kind = "sil" if self.slots[slot].core_type.max_sil < n.required else "wcet"
+            broken.append(Violation(kind, n.name, 1.0))
+        return broken

@@ -326,8 +326,8 @@ checked) and `design` (the path of the design file).
 |---|---|
 | `format`, `version` | `"safesadf-search-run"` and `1` |
 | `problem` | `file` (as given) and `name` |
-| `algorithm` | `"NSGA-II"` |
-| `settings` | `evaluations` (budget), `pop_size`, `seed`, `objectives`, `workers`, `crossover`, `mutation` (expected mutated genes per block, all five blocks), `sigma`, `join`, `analysis_cache`, `recovery` (`genes` or `rule`) |
+| `algorithm` | `"NSGA-II"`, `"NSGA-III"` or `"SMS-EMOA"` |
+| `settings` | `evaluations` (budget), `pop_size`, `seed`, `objectives`, `workers`, `crossover`, `mutation` (expected mutated genes per block, all five blocks), `sigma`, `join`, `analysis_cache`, `recovery` (`genes` or `rule`), `algorithm` (`nsga2`, `nsga3` or `sms-emoa`), `constraint_handling` (`decoder`, `repair` or `penalty`), `symmetry` (`none`, `card_type` or `template_type`), `always_firing` |
 | `constraints` | the kinds of the constraint vector, in order |
 | `backend` | the analysis back end's class |
 | `genes` | the length of the genome |

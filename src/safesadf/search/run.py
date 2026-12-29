@@ -1,6 +1,7 @@
 """Seeded search runs and their result files.
 
-:func:`run` searches one problem with NSGA-II for a budget of evaluations,
+:func:`run` searches one problem with the chosen algorithm (NSGA-II by
+default) for a budget of evaluations,
 collects the non-dominated feasible designs of everything it evaluated (the
 reported front), re-evaluates each of them, has every one re-validated by
 the independent checker, and writes the result files
@@ -18,17 +19,18 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from pymoo.algorithms.moo.nsga2 import NSGA2
+from pymoo.core.algorithm import Algorithm
 from pymoo.operators.sampling.rnd import FloatRandomSampling
 from pymoo.optimize import minimize
 
-from safesadf.decode.layout import RECOVERY_CHOICES
+from safesadf.decode.layout import CONSTRAINT_HANDLING, RECOVERY_CHOICES, SYMMETRY_CHOICES
 from safesadf.design import Design
 from safesadf.evaluate.cost import Costs
+from safesadf.search.algorithms import ALGORITHMS, build_algorithm
 from safesadf.search.objectives import (CONSTRAINTS, DEFAULT_OBJECTIVES, Figures, Outcome,
                                         metric_names)
 from safesadf.search.operators import (DEFAULT_MUTATION, BlockCrossover, BlockMutation,
-                                       DesignDuplicates)
+                                       DesignDuplicates, GenomeRepair)
 from safesadf.search.problem import BackendFactory, SearchProblem
 
 __all__ = ["FrontMember", "RunResult", "Settings", "non_dominated", "run"]
@@ -50,6 +52,12 @@ class Settings:
     how the slots of recovering nodes are found, by their genes or by a fixed
     rule (docs/design.md#recovery-genes); it changes nothing when no actor
     recovers.
+
+    The remaining fields are switches for comparisons, each at the tool's
+    method by default: ``algorithm`` (docs/design.md#algorithms),
+    ``constraint_handling`` (docs/design.md#other-constraint-handling),
+    ``symmetry`` (docs/design.md#interchangeable-core-slots) and
+    ``always_firing`` (docs/design.md#always-firing-baseline).
     """
     evaluations: int = 10_000
     pop_size: int = 50
@@ -62,6 +70,10 @@ class Settings:
     join: float = 0.5
     analysis_cache: bool = True
     recovery: str = "genes"
+    algorithm: str = "nsga2"
+    constraint_handling: str = "decoder"
+    symmetry: str = "none"
+    always_firing: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "objectives", metric_names(self.objectives))
@@ -74,8 +86,15 @@ class Settings:
             raise ValueError(f"workers must be at least 1, not {self.workers}")
         if not 0.0 <= self.crossover <= 1.0:
             raise ValueError(f"crossover probability {self.crossover} outside [0, 1]")
-        if self.recovery not in RECOVERY_CHOICES:
-            raise ValueError(f"recovery {self.recovery!r} is not one of {list(RECOVERY_CHOICES)}")
+        for name, value, choices in (
+                ("recovery", self.recovery, RECOVERY_CHOICES),
+                ("algorithm", self.algorithm, tuple(ALGORITHMS)),
+                ("constraint handling", self.constraint_handling, CONSTRAINT_HANDLING),
+                ("symmetry", self.symmetry, SYMMETRY_CHOICES)):
+            if value not in choices:
+                raise ValueError(f"{name} {value!r} is not one of {list(choices)}")
+        if self.algorithm != "nsga2" and len(self.objectives) < 2:
+            raise ValueError(f"{ALGORITHMS[self.algorithm]} needs at least two objectives")
 
 
 @dataclass(frozen=True)
@@ -128,12 +147,15 @@ def non_dominated(points: Sequence[tuple[float, ...]]) -> list[int]:
     return kept
 
 
-def _algorithm(sp: SearchProblem, s: Settings) -> NSGA2:
+def _algorithm(sp: SearchProblem, s: Settings) -> Algorithm:
     layout = sp.worker.decoder.layout
-    return NSGA2(pop_size=s.pop_size, sampling=FloatRandomSampling(),
-                 crossover=BlockCrossover(layout, prob=s.crossover),
-                 mutation=BlockMutation(layout, s.mutation, s.sigma, s.join),
-                 eliminate_duplicates=DesignDuplicates(sp.digests))
+    operators = {"sampling": FloatRandomSampling(),
+                 "crossover": BlockCrossover(layout, prob=s.crossover),
+                 "mutation": BlockMutation(layout, s.mutation, s.sigma, s.join),
+                 "eliminate_duplicates": DesignDuplicates(sp.digests)}
+    if s.constraint_handling == "repair":
+        operators["repair"] = GenomeRepair(sp.repaired)
+    return build_algorithm(s.algorithm, len(s.objectives), s.pop_size, **operators)
 
 
 def run(problem: str | Path, settings: Settings = Settings(), out: str | Path | None = None,
@@ -151,7 +173,8 @@ def run(problem: str | Path, settings: Settings = Settings(), out: str | Path | 
     started = datetime.now(UTC)
     t0 = time.perf_counter()
     with SearchProblem(problem, s.objectives, backend, s.workers, s.analysis_cache,
-                       s.recovery) as sp:
+                       recovery=s.recovery, constraint_handling=s.constraint_handling,
+                       symmetry=s.symmetry, always_firing=s.always_firing) as sp:
         minimize(sp, _algorithm(sp, s), ("n_eval", s.evaluations), seed=s.seed,
                  copy_algorithm=False, verbose=False)
         front = _front(sp)
@@ -267,7 +290,7 @@ def _write_run(path: Path, result: RunResult, problem_path: Path, started: datet
     doc = {
         "format": RUN_FORMAT, "version": RUN_VERSION,
         "problem": {"file": str(problem_path), "name": result.problem},
-        "algorithm": "NSGA-II",
+        "algorithm": ALGORITHMS[s.algorithm],
         "settings": {**asdict(s), "objectives": list(s.objectives)},
         "constraints": list(CONSTRAINTS),
         "backend": f"{analyser.__module__}.{analyser.__qualname__}",

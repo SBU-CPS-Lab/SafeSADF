@@ -13,7 +13,9 @@ accordingly (docs/design.md#operators):
   recovery gene, and moves a priority key by a normal step, each gene with the
   probability of its block;
 - :class:`DesignDuplicates` treats two genomes as duplicates when they decode
-  to the same design.
+  to the same design;
+- :class:`GenomeRepair`, used with the constraint handling ``repair`` only,
+  writes the repaired genes into the genomes before they are evaluated.
 """
 from __future__ import annotations
 
@@ -23,11 +25,12 @@ import numpy as np
 from pymoo.core.crossover import Crossover
 from pymoo.core.duplicate import DuplicateElimination
 from pymoo.core.mutation import Mutation
+from pymoo.core.repair import Repair
 
 from safesadf.decode.layout import BLOCKS, Layout
 
 __all__ = ["BlockCrossover", "BlockMutation", "DEFAULT_MUTATION", "DesignDuplicates",
-           "crossover_units"]
+           "GenomeRepair", "crossover_units"]
 
 #: Expected number of mutated genes per block and offspring; the per-gene
 #: probability is this number divided by the block's length (at most 1).
@@ -162,3 +165,17 @@ class DesignDuplicates(DuplicateElimination):
             else:
                 seen.add(k)
         return is_duplicate
+
+
+class GenomeRepair(Repair):
+    """Replaces each genome by its repaired form, so that offspring inherit the
+    slots their parents used and not the ones their genes picked
+    (docs/design.md#other-constraint-handling). ``repaired`` maps a matrix of
+    genomes to the matrix of their repaired forms."""
+
+    def __init__(self, repaired: Callable[[np.ndarray], np.ndarray]) -> None:
+        super().__init__()
+        self.repaired = repaired
+
+    def _do(self, problem, X, **kwargs):
+        return self.repaired(X)
