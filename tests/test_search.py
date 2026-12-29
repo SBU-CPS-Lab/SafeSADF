@@ -388,7 +388,8 @@ def test_command_line(tmp_path: Path, capsys) -> None:
         doc = json.loads((out / f"seed-{k}" / "run.json").read_text())
         assert doc["settings"]["seed"] == k
         assert doc["settings"]["mutation"] == {"pattern": 1.0, "binding": 2.0,
-                                               "priority": 1.0, "mode": 0.5}
+                                               "priority": 1.0, "mode": 0.5, "recovery": 1.0}
+        assert doc["settings"]["recovery"] == "genes"
     # a second run into the same directory, bad arguments
     assert main(["search", str(SMALL), "--out", str(out / "seed-1"), "--evaluations", "20",
                  "--pop-size", "20", "--quiet"]) == 2

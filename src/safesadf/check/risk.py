@@ -190,20 +190,25 @@ def chain(problem: Problem, comp: Composition, app: str, rates: Mapping[str, Fra
         return comp.service(f"{POST}_{u}", app) not in (None, FAIL_SAFE)
 
     nominal = firing(comp, NOMINAL, app)
-    # transient state -> (the unit that failed, the nodes that fire there)
-    known: dict[str, tuple[str | None, frozenset[tuple[str, str]]]] = {NOMINAL: (None, nominal)}
+    # transient state -> (the unit that failed, the health mode the
+    # application is in)
+    known: dict[str, tuple[str | None, str]] = {NOMINAL: (None, NOMINAL)}
     queue = [NOMINAL]
     out: dict[tuple[str, str], Fraction] = {}
     tests: dict[str, str] = {}
 
-    def reach(state: str, lost: str, fires: frozenset[tuple[str, str]]) -> str:
+    def reach(state: str, lost: str, mode: str) -> str:
         if state not in known:
-            known[state] = (lost, fires)
+            known[state] = (lost, mode)
             queue.append(state)
         return state
 
     def post(u: str) -> str:
-        return reach(f"{POST}_{u}", u, firing(comp, f"{POST}_{u}", app))
+        return reach(f"{POST}_{u}", u, f"{POST}_{u}")
+
+    def busy(mode: str, u: str) -> bool:
+        """Whether a node of the application fires on ``u`` in a mode."""
+        return any(m[0] == app for m in comp.held(mode, u))
 
     def add(a: str, b: str, rate: Fraction) -> None:
         if rate > 0:
@@ -211,11 +216,12 @@ def chain(problem: Problem, comp: Composition, app: str, rates: Mapping[str, Fra
 
     while queue:
         state = queue.pop(0)
-        lost, fires = known[state]
+        lost, health = known[state]
         for u, members in comp.units.items():
             if rates[u] == 0 or u == lost:
                 continue
             held = {m for m in members if m[0] == app}
+            spare = {m for m in comp.awaited(u) if m[0] == app}
             if state == NOMINAL:
                 # first failure, detected: a reaction beyond the process
                 # safety time is unsafe; a stop or a fail-safe service safe
@@ -223,24 +229,24 @@ def chain(problem: Problem, comp: Composition, app: str, rates: Mapping[str, Fra
                     add(state, UNSAFE, detected(u))
                 elif not survives(u):
                     add(state, SAFE, detected(u))
-                elif held:
+                elif held or spare:
                     add(state, post(u), detected(u))
-                if not held:
+                if not held and not spare:
                     continue
                 # first failure, undetected
                 if any(drives_output(problem, comp, m) for m in held & nominal):
                     add(state, UNSAFE, undetected(u))
                 else:
-                    latent = reach(f"{LATENT}_{u}", u, nominal)
+                    latent = reach(f"{LATENT}_{u}", u, NOMINAL)
                     add(state, latent, undetected(u))
                     if risk.interval is not None:
                         tests[latent] = post(u) if survives(u) else SAFE
-            elif members & fires:
+            elif busy(health, u):
                 # a second failure: no reaction covers it
                 add(state, SAFE, detected(u))
                 add(state, UNSAFE, undetected(u))
         for g in groups:
-            if any(comp.units[w] & fires for w in g if w != lost):
+            if any(busy(health, w) for w in g if w != lost):
                 worst = max(rates[w] for w in g)
                 add(state, UNSAFE, beta * (1 - c) * worst)
                 add(state, SAFE, beta_d * c * worst)

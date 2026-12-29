@@ -172,7 +172,7 @@ patterns add, named by [superposition](design.md#names-of-pattern-components).)
 | `problem` | optional: the name of the problem |
 | `patterns` | every actor, as `<application>.<actor>`: its pattern (`none` for an unprotected actor) and variant (`default` for a pattern without variants) |
 | `cores` | one entry per core slot that holds a node: `slot` (index into the platform's expanded slot list), `mode` (an operating mode of its core type), `sil` (0 to 4, the provisioned SIL), `partitioned` (`true` or `false`) |
-| `scenarios` | per health scenario (an identifier), one entry per core slot it uses: `slot` and `order`, the static order of the nodes bound to it, each `<application>.<node>` |
+| `scenarios` | per health scenario (an identifier), one entry per core slot it uses: `slot` and `order`, the static order of the nodes bound to it, each `<application>.<node>`. A node that recovers is on another slot in `takeover_<unit>` and `post_<unit>` of the unit it was on ([design.md](design.md#recovery-bindings)) |
 | `idle` | optional: one entry per core slot with nodes that fire in no health scenario ([design.md](design.md#idle-nodes)): `slot` and `nodes`, sorted; for example `[{"slot": 1, "nodes": ["chain.P_c0"]}]`. Left out when there are none; never present in a static design |
 
 The binding of a node is the slot whose order holds it, or its slot in `idle`. Reading rejects, with
@@ -272,7 +272,9 @@ A figure that could not be computed has a failing record with
 `"computed": false` and the checks that blocked it (`blocked_by`). For a
 design with health scenarios the figures add `mode_periods` (per application
 and mode) and `latency` (per application and unit), as exact fractions and
-values, and the records `scenarios`, `mode_period` and `latency`
+values, and the records `scenarios`, `recovery` (per unit whose loss moves
+nodes, with `moved`: the slots of each moved node before and after),
+`mode_period` and `latency`
 ([design.md](design.md#independent-checker)). When the problem states
 `<risk>` and failure rates, the figures add `risk`. It has the same keys as
 in the evaluation file, with each application's `error_bound`, the
@@ -325,7 +327,7 @@ checked) and `design` (the path of the design file).
 | `format`, `version` | `"safesadf-search-run"` and `1` |
 | `problem` | `file` (as given) and `name` |
 | `algorithm` | `"NSGA-II"` |
-| `settings` | `evaluations` (budget), `pop_size`, `seed`, `objectives`, `workers`, `crossover`, `mutation` (expected mutated genes per block), `sigma`, `join`, `analysis_cache` |
+| `settings` | `evaluations` (budget), `pop_size`, `seed`, `objectives`, `workers`, `crossover`, `mutation` (expected mutated genes per block, all five blocks), `sigma`, `join`, `analysis_cache`, `recovery` (`genes` or `rule`) |
 | `constraints` | the kinds of the constraint vector, in order |
 | `backend` | the analysis back end's class |
 | `genes` | the length of the genome |
@@ -433,6 +435,8 @@ Files without them read as before and get the defaults. The reasons are in
   <actor name="P" sil="2"/>              <!-- loss from <default> -->
   <actor name="Log" loss="drop"/>        <!-- SIL from <default> -->
   <actor name="app.K" sil="1" loss="drop"/>
+  <actor name="Nav" loss="recover"/>
+  <recovery restart="5" transfer="0.7"/>  <!-- needed by loss="recover" -->
 </safety>
 
 <designConstraints>
@@ -444,7 +448,8 @@ Files without them read as before and get the defaults. The reasons are in
 | Element | Attribute | Meaning | Default |
 |---|---|---|---|
 | `<safety>` | `fault_unit` | what one fault takes away: `fcr` (a card), `core` (a core slot), `node` (one actor or pattern component) ([design.md](design.md#fault-units)) | `fcr` |
-| `<default>`, `<actor>` | `loss` | the reaction of an actor to a loss that its pattern has no reaction for: `fail_safe` (its application stops) or `drop` (the actor stops, its consumers run on a default value) ([design.md](design.md#loss-reactions)) | `fail_safe` |
+| `<default>`, `<actor>` | `loss` | the reaction of an actor to a loss that its pattern has no reaction for: `fail_safe` (its application stops), `drop` (the actor stops, its consumers run on a default value) or `recover` (its lost nodes continue on surviving cores) ([design.md](design.md#loss-reactions)) | `fail_safe` |
+| `<recovery>` | `restart`, `transfer` | the migration delay of a node that recovers ([below](#recovery)) | none |
 | `<constraint>` | `degraded_period` | the period bound of the application in a degraded mode; `-1` unconstrained | `period` |
 | `<constraint>` | `fail_safe_period` | the period bound in a fail-safe mode (a pattern's fail-safe reaction, for example the doer/checker's); `-1` unconstrained | `period` |
 | `<constraint>` | `process_safety_time` | the bound on the takeover latency of the application: the lateness of the first correct output after the loss of any fault unit, from the due instant of the last output before it ([design.md](design.md#takeover-latency)); `-1` unconstrained. An application with one must have a sink actor | none |
@@ -455,6 +460,26 @@ over `<default>`. `period` bounds the nominal and the operational modes.
 A bound of `0` is an error, as for `period`. The process safety time is given
 per application, not per actor, because the latency is measured at the
 application's output.
+
+### Recovery
+
+`loss="recover"` lets an actor continue on other cores after a loss that its
+pattern does not cover ([design.md](design.md#recovery-bindings)). It needs the
+element `<recovery>`, at most one per file, with both attributes:
+
+| Attribute | Meaning |
+|---|---|
+| `restart` | time units that every moved node pays once, a whole number, at least 0 |
+| `transfer` | time units per unit of the node's state size, a decimal number, at least 0 |
+
+The delay is `restart + ⌈transfer × state size⌉`, added to the node's execution
+time in the takeover iteration ([design.md](design.md#migration-delay)). The
+state size is `memory/stateSize` in the application graph's `sdfProperties`, 0
+when it states none. Errors: `recover` without `<recovery>`; `recover` with
+`fault_unit="node"`, where the fault is in the software and would move with it;
+and, when the decoder is built, an actor that recovers but has a node that only
+one card (or core, with `fault_unit="core"`) can host. `data/recovery/` is an
+example; its values are illustrative.
 
 ## Risk parameters
 
@@ -605,7 +630,7 @@ takes both from a design. The rules and their reasons are in
 
 - Scenarios: `nominal`; for every fault unit that the binding uses and whose
   loss leaves an application running, `takeover_<unit>` (only if a matching
-  reaction has a `transition`) and `post_<unit>`. Unit names: `f<index>`
+  reaction has a `transition` or a node recovers) and `post_<unit>`. Unit names: `f<index>`
   (card), `s<slot>` (core slot) or `<application>_<node>` (node).
 - For a lost unit, each actor's pattern contributes the reaction whose
   `when_lost` equals its roles on that unit. An actor without such a
@@ -619,7 +644,8 @@ takes both from a design. The rules and their reasons are in
 A design with health scenarios names them all in `scenarios`
 ([Design file](#design-file)), each with the static orders of the copies
 that fire in it. `scenario_orders(model, base)` derives them from one base
-order per core slot. `safesadf.evaluate.timing.mode_timing(problem, design)`
+order per core slot, or, when nodes recover, from one sequence of all nodes.
+`safesadf.evaluate.timing.mode_timing(problem, design)`
 gives the guaranteed throughput per group of applications, the period of
 every mode and the violations of the bounds above
 ([design.md](design.md#per-mode-timing)).

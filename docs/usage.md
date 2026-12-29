@@ -73,6 +73,9 @@ times on each of two instances with 30,000 evaluations each;
 the case study and `SAFESADF_MP3_GENOMES` (default 200) on a problem that it
 generates from SDF3's `mp3decoder`, in `SAFESADF_TEST_WORKERS` processes
 (default: one per CPU, at most 8).
+`tests/test_recovery.py` decodes `SAFESADF_RECOVERY_GENOMES` genomes (default
+60) on each of seven problems with recoveries, with genes and with the fixed
+rule; 10,000 take about 35 minutes on four physical cores.
 
 Tests marked `sdf3` fail, rather than skip, when the SDF3 tools are missing.
 
@@ -505,7 +508,8 @@ checker re-validate each of them and writes the result files
 | `--workers N` | evaluation processes (default 1); the results do not depend on it |
 | `--crossover P` | crossover probability (default 0.9) |
 | `--mutation BLOCK=R` | expected mutated genes per block and offspring, repeatable (default 1 for each block) |
-| `--join P` | probability that a mutated binding gene copies another binding gene's key (default 0.5) |
+| `--join P` | probability that a mutated binding (or recovery) gene copies the key of another one (default 0.5) |
+| `--recovery genes\|rule` | where the nodes continue that recover after a loss: evolved by genes, or set by a fixed rule (default `genes`); no effect when no actor recovers ([design.md](design.md#recovery-genes)) |
 | `--sigma S` | standard deviation of a priority mutation (default 0.1) |
 | `--no-analysis-cache` | analyse every scenario model again; the results are the same ([design.md](design.md#cache-of-analysis-results)) |
 | `--no-check` | do not re-validate the reported designs |
@@ -554,6 +558,24 @@ orders of its own
 .venv/bin/safesadf search data/case_study/case_study.yaml --out runs/case_study \
     --evaluations 2000 --workers 8
 # seed 1: 2000 evaluations, 1903 designs, 1876 feasible; front 4 (4 of 4 pass the checker); best total_cost 4664, period 25; 82.6 s -> runs/case_study
+```
+
+An actor with the loss reaction `recover` continues on another core after the
+loss of its own ([design.md](design.md#recovery-bindings), input in
+[inputs.md](inputs.md#recovery)). The search chooses that core too:
+
+```bash
+.venv/bin/safesadf search data/recovery/chain.yaml --out runs/recovery \
+    --evaluations 1000 --workers 8
+# seed 1: 1000 evaluations, 939 designs, 562 feasible; front 4 (4 of 4 pass the checker); best total_cost 328, period 10; 18.2 s -> runs/recovery
+.venv/bin/safesadf analyse data/recovery/chain.yaml runs/recovery/front/1.design.json --check
+# ...
+#   takeover_f1              takeover     period 25
+#   post_f1                  operational  period 12         bound 40
+#   loss of f1               latency 37.0001 (process safety time 50)
+# recovery from loss of f1: chain.P slot 1 -> 3
+# ...
+# checker: pass, 58 records
 ```
 
 ### Evaluating every design of a tiny problem

@@ -1,6 +1,6 @@
 """The genome layout: what each gene of the fixed-length genome decides.
 
-A genome is a vector of random keys, reals in [0, 1], in four blocks
+A genome is a vector of random keys, reals in [0, 1], in five blocks
 (docs/design.md#genome-and-decoder):
 
 ``pattern``   one gene per actor with more than one *allele*, an admissible
@@ -16,10 +16,16 @@ A genome is a vector of random keys, reals in [0, 1], in four blocks
               in list scheduling
 ``mode``      one gene per core slot whose type has more than one operating
               mode; it picks the mode of that slot
+``recovery``  one gene per node whose actor recovers on another core after a
+              loss (docs/design.md#recovery-genes); it picks the node's new
+              slot from the candidates that survive the loss of the node's
+              own fault unit. The block is empty when no actor recovers, and
+              when the recovery slots follow from the fixed rule
 
 A gene ``k`` that picks from a list of ``n`` entries takes entry
 ``floor(k * n)``, the last one for ``k = 1`` (:func:`key_index`). The genes of
-nodes that do not fire under the chosen patterns are not read.
+nodes that do not fire under the chosen patterns are not read, nor are the
+recovery genes of nodes that no loss moves.
 
 The nodes are listed in the order in which the decoder places them:
 applications in problem order, actors in the order of the application file,
@@ -41,14 +47,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from safesadf.design import DEFAULT_VARIANT, PatternChoice
+from safesadf.design import DEFAULT_VARIANT, PatternChoice, split_node
 from safesadf.model.errors import InputError
 from safesadf.model.hsdf import HsdfGraph, HsdfNode, indexed_actors, unfold
 from safesadf.model.problem import Problem
+from safesadf.model.safety import RECOVER
 from safesadf.patterns.superpose import Superposition, placement_obstacle
 
 NO_PATTERN = "none"
-BLOCKS = ("pattern", "binding", "priority", "mode")
+BLOCKS = ("pattern", "binding", "priority", "mode", "recovery")
+RECOVERY_CHOICES = ("genes", "rule")
+"""How the decoder finds recovery slots: from the recovery genes, or by a
+fixed rule without genes (docs/design.md#fixed-recovery-rule)."""
 
 
 def key_index(key: float, n: int) -> int:
@@ -122,6 +132,7 @@ class Layout:
     ``graphs`` holds the unfolded superposed graph of each application and
     scenario (``None``: the only graph of an SDF application).
     ``notes`` has a line per variant left out because it cannot be placed.
+    ``recovery`` holds the indices of the nodes with a recovery gene.
     """
     patterns: tuple[PatternGene, ...]
     nodes: tuple[NodeSlot, ...]
@@ -129,25 +140,30 @@ class Layout:
     fixed: Mapping[str, PatternChoice]
     graphs: Mapping[tuple[str, str | None], HsdfGraph] = field(repr=False, compare=False)
     notes: tuple[str, ...] = ()
+    recovery: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "patterns", tuple(self.patterns))
         object.__setattr__(self, "nodes", tuple(self.nodes))
         object.__setattr__(self, "modes", tuple(self.modes))
+        object.__setattr__(self, "recovery", tuple(self.recovery))
         object.__setattr__(self, "fixed", MappingProxyType(dict(self.fixed)))
         object.__setattr__(self, "graphs", MappingProxyType(dict(self.graphs)))
 
     @property
     def blocks(self) -> Mapping[str, slice]:
         """The slice of the genome that each block occupies."""
-        p, n, m = len(self.patterns), len(self.nodes), len(self.modes)
-        return MappingProxyType({"pattern": slice(0, p), "binding": slice(p, p + n),
-                                 "priority": slice(p + n, p + 2 * n),
-                                 "mode": slice(p + 2 * n, p + 2 * n + m)})
+        n = len(self.nodes)
+        out, start = {}, 0
+        for block, length in zip(BLOCKS, (len(self.patterns), n, n, len(self.modes),
+                                          len(self.recovery)), strict=True):
+            out[block] = slice(start, start + length)
+            start += length
+        return MappingProxyType(out)
 
     @property
     def size(self) -> int:
-        return len(self.patterns) + 2 * len(self.nodes) + len(self.modes)
+        return len(self.patterns) + 2 * len(self.nodes) + len(self.modes) + len(self.recovery)
 
     @property
     def lower(self) -> tuple[float, ...]:
@@ -162,11 +178,12 @@ class Layout:
     @property
     def names(self) -> tuple[str, ...]:
         """A name per gene: ``pattern[app.actor]``, ``binding[app.node]``,
-        ``priority[app.node]``, ``mode[<slot>]``."""
+        ``priority[app.node]``, ``mode[<slot>]``, ``recovery[app.node]``."""
         return (tuple(f"pattern[{g.actor}]" for g in self.patterns)
                 + tuple(f"binding[{n.name}]" for n in self.nodes)
                 + tuple(f"priority[{n.name}]" for n in self.nodes)
-                + tuple(f"mode[{g.slot}]" for g in self.modes))
+                + tuple(f"mode[{g.slot}]" for g in self.modes)
+                + tuple(f"recovery[{self.nodes[i].name}]" for i in self.recovery))
 
     def alleles(self) -> dict[str, tuple[PatternChoice, ...]]:
         """The alleles of every actor, in layout order."""
@@ -209,10 +226,13 @@ def _alleles(problem: Problem, sup: Superposition, app: str, actor: str,
     return tuple(found), notes
 
 
-def build_layout(problem: Problem, superposition: Superposition | None = None) -> Layout:
+def build_layout(problem: Problem, superposition: Superposition | None = None,
+                 recovery: str = "genes") -> Layout:
     """The genome layout of ``problem``. ``superposition`` is the problem's
     superposition; it is required when the problem has a pattern catalogue
-    and ignored otherwise."""
+    and ignored otherwise. ``recovery`` is one of :data:`RECOVERY_CHOICES`."""
+    if recovery not in RECOVERY_CHOICES:
+        raise ValueError(f"recovery {recovery!r} is not one of {list(RECOVERY_CHOICES)}")
     if problem.catalogue is not None and superposition is None:
         raise ValueError("the problem has a pattern catalogue: pass its superposition")
     cost_model = problem.cost_model
@@ -267,5 +287,8 @@ def build_layout(problem: Problem, superposition: Superposition | None = None) -
                 group += 1
     modes = tuple(ModeGene(s.index, tuple(m.name for m in s.core_type.modes))
                   for s in problem.platform.slots if len(s.core_type.modes) > 1)
+    moving = tuple(i for i, n in enumerate(nodes)
+                   if problem.loss_reaction(*split_node(n.owner)) == RECOVER) \
+        if recovery == "genes" else ()
     return Layout(tuple(pattern_genes), tuple(nodes), modes, fixed, graphs,
-                  tuple(notes))
+                  tuple(notes), moving)

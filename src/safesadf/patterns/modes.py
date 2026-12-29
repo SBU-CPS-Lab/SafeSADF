@@ -18,7 +18,10 @@ For a lost unit, each actor whose pattern has roles on it reacts:
   reaction covers) with its loss reaction from the safety specification
   (docs/design.md#loss-reactions): ``fail_safe`` stops its application, which
   stays in its safe state and has no scenario after the loss; ``drop`` turns
-  the actor and all its roles off, and its consumers run on a default value.
+  the actor and all its roles off, and its consumers run on a default value;
+  ``recover`` moves its lost firing copies to surviving cores, where they
+  continue in the nominal mode after one takeover iteration that carries the
+  migration delay (docs/design.md#recovery-bindings).
 
 The health scenarios are ``nominal``, and per fault unit whose loss leaves an
 application running, ``takeover_<unit>`` (only when a reaction has a takeover
@@ -45,7 +48,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -55,6 +58,7 @@ from safesadf.model.errors import InputError
 from safesadf.model.fsmsadf_input import ScenarioApplication
 from safesadf.model.hsdf import HsdfGraph, indexed_actors, unfold
 from safesadf.model.problem import Problem
+from safesadf.model.safety import RECOVER
 from safesadf.model.sdf import SdfGraph
 from safesadf.patterns.superpose import AppSuperposition, Superposition, superpose
 
@@ -161,11 +165,31 @@ def product(machines: Sequence[StateMachine], named: Sequence[int] | None = None
 class FaultUnit:
     """What one fault takes away. ``members`` are the nodes of the superposed
     graph (``app.node``: an actor or a component slot, with all its firing
-    copies) that have a firing copy bound to the unit; ``slots`` are the core
-    slots of the unit that hold them."""
+    copies) that have a firing copy bound to the unit; ``guests`` those that
+    have one there only after they recovered from the loss of another unit
+    (docs/design.md#recovery-bindings); ``slots`` are the core slots of the
+    unit that hold either."""
     name: str
     members: frozenset[str]
     slots: frozenset[int]
+    guests: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Loss:
+    """What a recovery has to place after the loss of ``unit``: ``copies``
+    (``app.copy``), none of them on the slots ``closed``, which are all the
+    slots that the fault takes. ``firing`` maps every copy that fires after
+    the recovery, moved or not, to the WCET keys it takes (one per scenario of
+    its application that has it)."""
+    unit: FaultUnit
+    closed: frozenset[int]
+    copies: tuple[str, ...]
+    firing: Mapping[str, frozenset[str]]
+
+
+Recover = Callable[[Loss], Mapping[str, int]]
+"""Gives the new slot of every copy of a :class:`Loss`."""
 
 
 @dataclass(frozen=True)
@@ -227,7 +251,9 @@ class HealthModel:
     its pattern's ``output_from`` role (the actor itself without a pattern);
     for an application with scenarios, those of every scenario, and per
     scenario in ``scenario_outputs``. ``roles`` maps every node (``app.node``)
-    to the actor, pattern and role it plays.
+    to the actor, pattern and role it plays. ``home`` is the binding before a
+    fault (``app.copy`` -> slot) and ``moves`` maps every unit whose loss
+    moves copies to their new slots (docs/design.md#recovery-bindings).
     """
     scenarios: tuple[HealthScenario, ...]
     machine: StateMachine
@@ -240,6 +266,8 @@ class HealthModel:
     scenario_copies: Mapping[str, Mapping[str, Mapping[str, tuple[str, ...]]]] = \
         field(default_factory=dict)
     scenario_outputs: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    home: Mapping[str, int] = field(default_factory=dict)
+    moves: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
     _by_name: Mapping[str, HealthScenario] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -260,6 +288,9 @@ class HealthModel:
         object.__setattr__(self, "scenario_outputs", MappingProxyType(
             {a: MappingProxyType({s: tuple(n) for s, n in per.items()})
              for a, per in self.scenario_outputs.items()}))
+        object.__setattr__(self, "home", MappingProxyType(dict(self.home)))
+        object.__setattr__(self, "moves", MappingProxyType(
+            {u: MappingProxyType(dict(m)) for u, m in self.moves.items() if m}))
         object.__setattr__(self, "_by_name",
                            MappingProxyType({s.name: s for s in self.scenarios}))
 
@@ -293,6 +324,35 @@ class HealthModel:
         """Every firing copy (``app.copy``) of scenario ``name`` with its WCET key."""
         sc = self.scenario(name)
         return {c: key for node, key in sc.firing.items() for c in self.node_copies(node, name)}
+
+    def moved(self, name: str) -> Mapping[str, int]:
+        """The copies that run on another slot than before the fault in
+        scenario ``name``, with that slot."""
+        unit = self.scenario(name).unit
+        return {} if unit is None else self.moves.get(unit, {})
+
+    def binding(self, name: str) -> dict[str, int]:
+        """The slot of every copy that fires in scenario ``name``."""
+        moved = self.moved(name)
+        return {c: moved[c] if c in moved else self.home[c] for c in self.firing_copies(name)}
+
+    @property
+    def recovery(self) -> dict[str, int]:
+        """The recovery slot of every copy that has one. A copy has at most
+        one: it is on one unit, and only the loss of that unit moves it."""
+        return {c: s for moved in self.moves.values() for c, s in moved.items()}
+
+    def held(self, health: str, unit: FaultUnit) -> frozenset[str]:
+        """The nodes that fire on ``unit`` in a health mode: its members that
+        fire there, and the nodes that the mode's recovery moved to it."""
+        scenarios = self.in_mode(health)
+        fires = {n for s in scenarios for n in s.firing}
+        moved = self.moves.get(scenarios[0].unit or "", {}) if scenarios else {}
+        if not moved:
+            return unit.members & fires
+        return frozenset(n for n in fires if any(
+            (moved[c] if c in moved else self.home.get(c)) in unit.slots
+            for c in self.copies[n]))
 
     def output_nodes(self, app: str, name: str) -> tuple[str, ...]:
         """The output nodes of an application in scenario ``name``."""
@@ -419,7 +479,7 @@ class _Health:
 
 def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
             binding: Mapping[str, int], superposition: Superposition | None = None,
-            hypothesis: str = SINGLE_FAULT) -> HealthModel:
+            hypothesis: str = SINGLE_FAULT, recover: Recover | None = None) -> HealthModel:
     """The health scenarios and their state machine for a pattern choice and
     a binding.
 
@@ -428,8 +488,11 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
     chosen patterns, of any scenario of an application with scenarios) to
     core slots, and must hold every copy that fires in some health scenario.
     The fault unit and the loss reactions come from the problem's safety
-    specification. Raises :class:`~safesadf.design.DesignMismatch` when the
-    choice or the binding does not fit the problem.
+    specification. ``recover`` gives the new slots of the copies that a loss
+    moves; it is called once per unit whose loss moves some, in the order of
+    the units, and is needed only then. Raises
+    :class:`~safesadf.design.DesignMismatch` when the choice, the binding or a
+    recovery slot does not fit the problem.
     """
     if hypothesis not in HYPOTHESES:
         raise ValueError(f"hypothesis {hypothesis!r} is not one of {list(HYPOTHESES)}")
@@ -439,16 +502,27 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
     if extra:
         raise DesignMismatch(f"{extra} are bound but are not nodes of the graph of the chosen "
                              f"patterns")
-    units = fault_units(problem, binding, r.copies)
     apps = [a.name for a in problem.applications]
     actors = r.actors
+    reactions: dict[str, _UnitLoss] = {}
+    moves: dict[str, Mapping[str, int]] = {}
+    for u in fault_units(problem, binding, r.copies):
+        reactions[u.name] = _unit_loss(problem, r, binding, u, recover)
+        if reactions[u.name].moves:
+            moves[u.name] = reactions[u.name].moves
+    if moves and hypothesis != SINGLE_FAULT:
+        raise ValueError(f"recovery bindings need the hypothesis {SINGLE_FAULT!r}: under "
+                         f"{hypothesis!r} the nodes would move back without a migration delay")
+    # a unit that holds nodes only after a recovery is a fault unit as well
+    units = fault_units(problem, binding, r.copies,
+                        guests={c: s for m in moves.values() for c, s in m.items()})
 
     healths = [_Health(NOMINAL, NOMINAL, None, {a.qualified: a.nominal() for a in actors},
                        {app: NOMINAL for app in apps})]
     first: list[str] = []
     after: dict[str, str] = {}
     for u in units:
-        found = _unit_scenarios(problem, actors, apps, u)
+        found = _unit_scenarios(actors, apps, u, reactions.get(u.name, _UnitLoss()))
         if found:
             healths.extend(found)
             first.append(found[0].name)
@@ -507,7 +581,7 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
             roles[f"{a.app}.{n}"] = NodeRole(a.qualified, pattern, role)
     model = HealthModel(tuple(scenarios), machine, units, hypothesis, r.graphs, r.copies,
                         {app: tuple(nodes) for app, nodes in outputs.items()}, roles,
-                        r.scenario_copies, scenario_outputs)
+                        r.scenario_copies, scenario_outputs, binding, moves)
     for sc in model.scenarios:
         missing = sorted(c for c in model.firing_copies(sc.name) if c not in binding)
         if missing:
@@ -519,28 +593,69 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
 def health_model(problem: Problem, design: Design, superposition: Superposition | None = None,
                  hypothesis: str = SINGLE_FAULT) -> HealthModel:
     """The health scenarios of a design (:func:`compose` with the design's
-    binding, idle nodes included).
+    bindings, idle nodes included).
 
-    A node keeps its core slot in every health scenario that binds it:
-    recovery bindings, which move nodes after a loss, are not supported yet,
-    and a design with one raises :class:`~safesadf.design.DesignMismatch`.
+    A node keeps its core slot in every health scenario, except that a node
+    on a lost unit whose actor recovers is bound to a surviving slot in the
+    scenarios of that unit (docs/design.md#recovery-bindings). A design that
+    moves another node, or not all of these, raises
+    :class:`~safesadf.design.DesignMismatch`.
     """
-    binding: dict[str, int] = design.idle_binding
-    for name in sorted(design.scenarios):
+    home: dict[str, int] = design.idle_binding
+    moved: dict[str, dict[str, int]] = {}               # unit -> copy -> slot
+    # the nominal scenarios first: they give the slot before the fault
+    for name in sorted(design.scenarios, key=lambda n: (_health_of(n) != NOMINAL, n)):
+        kind, _, unit = _health_of(name).partition("_")
         for node, slot in design.binding(name).items():
-            if binding.setdefault(node, slot) != slot:
-                raise DesignMismatch(f"{node} is bound to slot {binding[node]} in one health "
+            if home.setdefault(node, slot) == slot:
+                continue
+            if not problem.recovers or kind not in (TAKEOVER, POST):
+                raise DesignMismatch(f"{node} is bound to slot {home[node]} in one health "
                                      f"scenario and to slot {slot} in {name!r}; a node keeps its "
-                                     f"slot in every health scenario (no recovery bindings)")
-    return compose(problem, design.patterns, binding, superposition, hypothesis)
+                                     f"slot in every health scenario unless it recovers from the "
+                                     f"loss of its unit")
+            if moved.setdefault(unit, {}).setdefault(node, slot) != slot:
+                raise DesignMismatch(f"after the loss of {unit}, {node} is bound to slot "
+                                     f"{moved[unit][node]} and to slot {slot}")
+
+    def recover(loss: Loss) -> dict[str, int]:
+        found = moved.pop(loss.unit.name, {})
+        missing = [c for c in loss.copies if c not in found]
+        if missing:
+            raise DesignMismatch(f"{missing} are lost with {loss.unit.name} and recover, but the "
+                                 f"design gives them no other slot")
+        extra = sorted(set(found) - set(loss.copies))
+        if extra:
+            raise DesignMismatch(f"{extra} change their slot after the loss of "
+                                 f"{loss.unit.name}, which does not move them")
+        return found
+
+    model = compose(problem, design.patterns, home, superposition, hypothesis, recover)
+    if moved:
+        unit, found = next(iter(moved.items()))
+        raise DesignMismatch(f"{sorted(found)} change their slot after the loss of {unit}, which "
+                             f"moves no node")
+    return model
 
 
-def scenario_orders(model: HealthModel, base: Mapping[int, Sequence[str]]
+def _health_of(scenario: str) -> str:
+    """The health mode in the name of a scenario."""
+    return scenario.partition(SEPARATOR)[0]
+
+
+BaseOrder = Mapping[int, Sequence[str]] | Sequence[str]
+"""The orders that those of the scenarios are taken from: one per slot, or one
+sequence of all copies, which every scenario splits by its own binding."""
+
+
+def scenario_orders(model: HealthModel, base: BaseOrder
                     ) -> dict[str, dict[int, tuple[str, ...]]]:
     """Static orders for every health scenario: per slot, the base order
     restricted to the copies that fire in the scenario.
 
-    ``base`` binds and orders every copy that fires in some scenario. If the
+    ``base`` binds and orders every copy that fires in some scenario. When a
+    recovery moves copies, it is one sequence of all copies: orders per slot
+    do not say where a moved copy comes among those of its new slot. If the
     base orders and the graph's dependencies leave no cycle without tokens,
     neither do the restricted ones: a scenario keeps a subset of the nodes and
     of the edges among them, in the same relative order. With applications
@@ -551,15 +666,27 @@ def scenario_orders(model: HealthModel, base: Mapping[int, Sequence[str]]
     return {s.name: restricted_orders(model, s.name, base) for s in model.scenarios}
 
 
-def restricted_orders(model: HealthModel, scenario: str, base: Mapping[int, Sequence[str]]
+def restricted_orders(model: HealthModel, scenario: str, base: BaseOrder
                       ) -> dict[int, tuple[str, ...]]:
     """The base order of every slot restricted to the copies that fire in one
     scenario; slots on which none fires are left out."""
     fires = model.firing_copies(scenario)
-    missing = sorted(set(fires).difference(*base.values()))
+    per_slot = isinstance(base, Mapping)
+    missing = sorted(set(fires).difference(*base.values()) if per_slot
+                     else set(fires).difference(base))
     if missing:
         raise ValueError(f"{missing} fire in health scenario {scenario!r} but the base "
                          f"orders do not place them")
+    if not per_slot:
+        binding = model.binding(scenario)
+        split: dict[int, list[str]] = {}
+        for n in base:
+            if n in binding:
+                split.setdefault(binding[n], []).append(n)
+        return {slot: tuple(order) for slot, order in sorted(split.items())}
+    if model.moved(scenario):
+        raise ValueError(f"health scenario {scenario!r} moves copies to other slots: its orders "
+                         f"follow from one sequence of all copies, not from orders per slot")
     orders = {slot: tuple(n for n in order if n in fires) for slot, order in base.items()}
     return {slot: order for slot, order in sorted(orders.items()) if order}
 
@@ -568,21 +695,24 @@ def restricted_orders(model: HealthModel, scenario: str, base: Mapping[int, Sequ
 # Fault units
 # ---------------------------------------------------------------------------
 def fault_units(problem: Problem, binding: Mapping[str, int],
-                copies: Mapping[str, Sequence[str]], granularity: str | None = None
-                ) -> tuple[FaultUnit, ...]:
+                copies: Mapping[str, Sequence[str]], granularity: str | None = None,
+                guests: Mapping[str, int] = MappingProxyType({})) -> tuple[FaultUnit, ...]:
     """The fault units that a binding uses (docs/design.md#fault-units).
 
     ``granularity`` (default: the safety specification's ``fault_unit``):
     ``fcr``, a card of the platform, named ``f<index>``; ``core``, one core
     slot, ``s<index>``; ``node``, one node of the superposed graph with all
     its firing copies, ``<application>_<node>``. Units are ordered by index,
-    node units in the order of the applications and their graphs.
+    node units in the order of the applications and their graphs. ``guests``
+    holds the recovery slot of every copy that has one: a card or core that
+    only such copies use is a unit too, with guests and no members.
     """
     granularity = granularity or problem.safety.fault_unit
     slots = problem.platform.slots
     node_of = {c: n for n, cs in copies.items() for c in cs}
-    found: dict[object, tuple[set[str], set[int]]] = {}
-    for copy, slot in binding.items():
+    found: dict[object, tuple[set[str], set[int], set[str]]] = {}
+    for guest, (copy, slot) in ((g, b) for g, m in ((False, binding), (True, guests))
+                                for b in m.items()):
         if not 0 <= slot < len(slots):
             raise DesignMismatch(f"{copy} is bound to slot {slot}, which does not exist: platform "
                                  f"{problem.platform.name!r} has slots 0 to {len(slots) - 1}")
@@ -595,8 +725,8 @@ def fault_units(problem: Problem, binding: Mapping[str, int],
             key = node
         else:
             raise ValueError(f"fault unit {granularity!r} is not one of fcr, core, node")
-        members, used = found.setdefault(key, (set(), set()))
-        members.add(node)
+        members, used, arriving = found.setdefault(key, (set(), set(), set()))
+        (arriving if guest else members).add(node)
         used.add(slot)
 
     if granularity == "node":
@@ -622,9 +752,22 @@ def fault_units(problem: Problem, binding: Mapping[str, int],
                 raise InputError(f"the fault units of nodes {taken[name]!r} and {key!r} would "
                                  f"both be named {name!r}; rename an application or an actor")
         taken[name] = key
-        members, used = found[key]
-        units.append(FaultUnit(name, frozenset(members), frozenset(used)))
+        members, used, arriving = found[key]
+        units.append(FaultUnit(name, frozenset(members), frozenset(used),
+                               frozenset(arriving - members)))
     return tuple(units)
+
+
+def closed_slots(problem: Problem, unit: FaultUnit) -> frozenset[int]:
+    """Every core slot that the loss of a unit takes, used or not: those of
+    its card, or the one slot of a ``core`` unit. A ``node`` unit takes none."""
+    if problem.safety.fault_unit == "node":
+        return frozenset()
+    if problem.safety.fault_unit == "core":
+        return unit.slots
+    slots = problem.platform.slots
+    cards = {slots[s].fcr for s in unit.slots}
+    return frozenset(s.index for s in slots if s.fcr in cards)
 
 
 # ---------------------------------------------------------------------------
@@ -738,27 +881,85 @@ def _resolve(problem: Problem, patterns: Mapping[str, PatternChoice],
     return r
 
 
-def _unit_scenarios(problem: Problem, actors: Sequence[_Actor], apps: Sequence[str],
-                    unit: FaultUnit) -> list[_Health]:
-    """The takeover mode (if any) and the post-fault mode of a unit; none
-    when the loss stops every application."""
+@dataclass(frozen=True)
+class _UnitLoss:
+    """What the loss of a unit does: the reaction of every actor that loses
+    roles and continues or is dropped, the applications that lose something,
+    those that stop, and the new slots of the copies that recover."""
+    reacting: Mapping[str, _Reacting] = field(default_factory=dict)
+    affected: frozenset[str] = frozenset()
+    stopped: frozenset[str] = frozenset()
+    moves: Mapping[str, int] = field(default_factory=dict)
+
+
+def _unit_loss(problem: Problem, r: _Resolved, binding: Mapping[str, int], unit: FaultUnit,
+               recover: Recover | None) -> _UnitLoss:
+    """The reactions to the loss of a unit, with the recovery slots that
+    ``recover`` gives to the copies that must move."""
     reacting: dict[str, _Reacting] = {}
     affected: set[str] = set()
     stopped: set[str] = set()
-    for a in actors:
-        lost = frozenset(r for r, node in a.nodes.items() if f"{a.app}.{node}" in unit.members)
+    moving: list[str] = []
+    closed: frozenset[int] = frozenset()
+    for a in r.actors:
+        lost = frozenset(role for role, node in a.nodes.items()
+                         if f"{a.app}.{node}" in unit.members)
         if not lost:
             continue
         affected.add(a.app)
-        match = next((r for r in a.reactions() if frozenset(r.when_lost) == lost), None)
+        match = next((x for x in a.reactions() if frozenset(x.when_lost) == lost), None)
         if match is not None:
             reacting[a.qualified] = _Reacting(match.transition or match.post, match.post,
                                               match.outcome, match.transition is not None,
                                               a.keeps_output(match, lost))
-        elif problem.loss_reaction(a.app, a.name) == "fail_safe":
+            continue
+        reaction = problem.loss_reaction(a.app, a.name)
+        if reaction == "fail_safe":
             stopped.add(a.app)
+        elif reaction == RECOVER:
+            # the lost copies that fire in the nominal mode move, and the actor
+            # continues in that mode; a lost cold spare has nothing to do in it
+            mode = a.nominal()
+            closed = closed_slots(problem, unit)
+            here = [c for role, node in a.nodes.items()
+                    if role in lost and mode.state(role).fires
+                    for c in r.copies[f"{a.app}.{node}"] if binding.get(c) in closed]
+            moving += here
+            reacting[a.qualified] = _Reacting(mode, mode, "operational", bool(here), not here)
         else:                                               # drop
             reacting[a.qualified] = _Reacting(a.off(), a.off(), "degraded", False)
+
+    moves: dict[str, int] = {}
+    copies = tuple(c for c in moving if split_node(c)[0] not in stopped)
+    if copies:
+        if recover is None:
+            raise DesignMismatch(f"the loss of {unit.name} moves {sorted(copies)}, but no "
+                                 f"recovery slots are given")
+        firing: dict[str, set[str]] = {}
+        for a in r.actors:
+            if a.app in stopped:
+                continue
+            local = reacting[a.qualified].post if a.qualified in reacting else a.nominal()
+            for scenario in a.keys:
+                per = r.copies if scenario is None else r.scenario_copies[a.app][scenario]
+                for node, key in a.firing(local, scenario).items():
+                    for c in per[node]:
+                        firing.setdefault(c, set()).add(key)
+        given = recover(Loss(unit, closed, copies, {c: frozenset(k) for c, k in firing.items()}))
+        for c in copies:
+            slot = given[c]
+            if not 0 <= slot < len(problem.platform.slots) or slot in closed:
+                raise DesignMismatch(f"{c} recovers from the loss of {unit.name} on slot {slot}, "
+                                     f"which is not a surviving slot of the platform")
+            moves[c] = slot
+    return _UnitLoss(reacting, frozenset(affected), frozenset(stopped), moves)
+
+
+def _unit_scenarios(actors: Sequence[_Actor], apps: Sequence[str], unit: FaultUnit,
+                    loss: _UnitLoss) -> list[_Health]:
+    """The takeover mode (if any) and the post-fault mode of a unit; none
+    when the loss stops every application."""
+    reacting, affected, stopped = loss.reacting, loss.affected, loss.stopped
 
     # An application loses the output of the iteration of the fault unless
     # every affected actor of it keeps its output (a drop never does).

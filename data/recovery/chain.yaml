@@ -1,0 +1,11 @@
+# The reference chain Src -> P -> K on an input/output card and up to three
+# channel cards, where every actor recovers from the loss of its card on
+# another one (docs/design.md#recovery-bindings). Every value of this
+# directory is illustrative.
+applications: [chain.sdf.xml]
+platform: ../risk/platform.xml
+wcet: ../risk/WCETs.xml
+constraints: ../risk/desConst.xml
+safety: safety.xml
+patterns: ../patterns_modes.yaml
+cost_model: ../cost_model.xml

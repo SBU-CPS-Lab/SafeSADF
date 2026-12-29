@@ -1,6 +1,6 @@
 """The decoder: from a genome to a design (docs/design.md#genome-and-decoder).
 
-Decoding a genome (:mod:`safesadf.decode.layout`) takes six steps:
+Decoding a genome (:mod:`safesadf.decode.layout`) takes seven steps:
 
 1. **Patterns.** Each pattern gene picks its actor's pattern and variant; the
    component slots of the chosen patterns are placed, the others are not.
@@ -16,27 +16,35 @@ Decoding a genome (:mod:`safesadf.decode.layout`) takes six steps:
    the node's group (its actor copy) can still be placed after it. Slots that
    are interchangeable (same type on identical cards) are separate
    candidates.
-4. **Static orders.** List scheduling over the dependencies without initial
+4. **Recovery**, when an actor recovers on another core after a loss. For the
+   loss of each fault unit, in the order of the units, the lost nodes that
+   must continue are placed as in step 3, on the slots that the loss leaves;
+   the other nodes stay (docs/design.md#recovery-genes). The recovery gene of
+   a node picks from its candidates; without recovery genes a fixed rule
+   does (docs/design.md#fixed-recovery-rule).
+5. **Static orders.** List scheduling over the dependencies without initial
    tokens: of the nodes whose predecessors are scheduled, the one with the
    lowest priority key (then the lowest layout index) comes next. The order
-   of a core is this order restricted to the core, so the orders cannot
-   deadlock. Applications with scenarios of their own get one schedule per
-   combination of their scenarios, over the nodes and dependencies of the
-   graphs of that combination, with the same priority genes
-   (docs/design.md#static-orders-per-combination).
-5. **Provisioning.** Each used core is provisioned by
-   :func:`safesadf.decode.provision.provision`: SIL promotion or
-   partitioning, whichever is cheaper. The cores to buy are the used ones.
-6. **Health scenarios**, when the problem's patterns have modes
+   of a core is this order restricted to the nodes on the core, before and
+   after a recovery, so the orders cannot deadlock. Applications with
+   scenarios of their own get one schedule per combination of their scenarios,
+   over the nodes and dependencies of the graphs of that combination, with the
+   same priority genes (docs/design.md#static-orders-per-combination).
+6. **Provisioning.** Each used core is provisioned by
+   :func:`safesadf.decode.provision.provision` for the nodes that run on it
+   before or after a recovery: SIL promotion or partitioning, whichever is
+   cheaper. The cores to buy are the used ones.
+7. **Health scenarios**, when the problem's patterns have modes
    (:attr:`~safesadf.model.problem.Problem.modal`). The composition of the
    chosen patterns' modes under the binding (:mod:`safesadf.patterns.modes`)
    gives the health scenarios; the order of a core in each of them is its
-   order of step 4, for the scenario's combination, restricted to the nodes
+   order of step 5, for the scenario's combination, restricted to the nodes
    that fire. A node that fires in none of them is recorded as idle
    (docs/design.md#idle-nodes).
 
 When a node has no candidate, the decoder relaxes its rules and binds it
-anyway, and reports what it broke as a :class:`~safesadf.design.Violation`:
+anyway, at home as in a recovery, and reports what it broke as a
+:class:`~safesadf.design.Violation`:
 ``placement`` (amount: the relations broken), ``promotion`` or ``wcet``. The
 SIL ceiling of a core type is never relaxed. A design with violations is
 infeasible (docs/design.md#violations-of-the-decoder).
@@ -47,7 +55,8 @@ process.
 from __future__ import annotations
 
 import heapq
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -58,8 +67,9 @@ from safesadf.model.catalogue import OWNER
 from safesadf.model.errors import InputError
 from safesadf.model.platform import Slot
 from safesadf.model.problem import Problem
-from safesadf.patterns.modes import (HealthModel, HealthScenario, compose, fault_units,
-                                     restricted_orders)
+from safesadf.model.safety import RECOVER
+from safesadf.patterns.modes import (BaseOrder, HealthModel, HealthScenario, Loss, Recover,
+                                     compose, fault_units, restricted_orders)
 from safesadf.patterns.superpose import (Guard, Superposition, mode_keys, relation_holds,
                                          superpose)
 
@@ -71,10 +81,10 @@ Combination = tuple[tuple[str, str], ...]
 every application with scenarios of its own, in problem order; ``()`` when the
 problem has none."""
 
-BaseOrders = Mapping[Combination, Mapping[int, Sequence[str]]]
-"""The static order of every used slot, per combination of application
-scenarios, over all nodes of the chosen patterns, whether they fire in the
-nominal mode or not."""
+BaseOrders = Mapping[Combination, BaseOrder]
+"""Per combination of application scenarios, the static order of every used
+slot, or one sequence for all slots, over all nodes of the chosen patterns,
+whether they fire in the nominal mode or not."""
 
 
 def combination(scenario: HealthScenario) -> Combination:
@@ -110,23 +120,30 @@ class Decoder:
     tables the decoder needs are computed once.
 
     Raises :class:`~safesadf.model.errors.InputError` when the problem cannot
-    be decoded at all: a node that no core slot can host at its SIL, a cycle
-    of dependencies without initial tokens, or a choice between promotion and
+    be decoded at all: a node that no core slot can host at its SIL, or that
+    must recover but has all its core slots on one fault unit, a cycle of
+    dependencies without initial tokens, or a choice between promotion and
     partitioning without a cost model to price it.
+
+    ``recovery`` selects how recovery slots are found: ``genes`` or ``rule``
+    (docs/design.md#recovery-genes). It has no effect when no actor recovers.
     """
 
-    def __init__(self, problem: Problem, superposition: Superposition | None = None) -> None:
+    def __init__(self, problem: Problem, superposition: Superposition | None = None,
+                 recovery: str = "genes") -> None:
         self.problem = problem
         sup = None
         if problem.catalogue is not None:
             sup = superposition if superposition is not None else superpose(problem)
         self.superposition = sup
-        self.layout: Layout = build_layout(problem, sup)
+        self.recovery = recovery
+        self.layout: Layout = build_layout(problem, sup, recovery)
         self._names = self.layout.names
         nodes = self.layout.nodes
         slots = problem.platform.slots
         index = {n.name: i for i, n in enumerate(nodes)}
         self._node = {n.name: n for n in nodes}
+        self._index = index
 
         # (core type, mode) pairs on which each node may run, per allele of its
         # owner: SIL ceiling and an entry for every WCET key the node may use
@@ -152,6 +169,8 @@ class Decoder:
                                  f"WCET entry for {it}")
             self._hosts.append({c: hosting(n, self._keys(n, c)) for c in alleles[n.owner]
                                 if n.patterns is None or c.pattern in n.patterns})
+            if problem.loss_reaction(*split_node(n.owner)) == RECOVER:
+                self._check_recoverable(n, self._hosts[-1])
 
         # placement relations between firing copies, both directions: those of
         # every scenario graph of an application, each once
@@ -213,6 +232,31 @@ class Decoder:
             role = OWNER if n.patterns is None else slots[n.parent].roles[allele.pattern]
             out |= mode_keys(self.problem, n.app, actor, template, allele.variant, s)[role]
         return frozenset(out)
+
+    def _check_recoverable(self, n: NodeSlot,
+                           hosts: Mapping[PatternChoice, frozenset[tuple[str, str]]]) -> None:
+        """A node that fires in the nominal mode and whose actor recovers needs
+        core slots on two fault units at least: the loss of a unit that held
+        all of them would leave it none."""
+        for allele, found in hosts.items():
+            if self.superposition is not None:
+                variant = self.superposition.catalogue.pattern(allele.pattern).variant(
+                    allele.variant)
+                role = OWNER if n.patterns is None else self.superposition.scenario(
+                    n.app, n.scenarios[0]).slots[n.parent].roles[allele.pattern]
+                if not variant.nominal.state(role).fires:
+                    continue
+            units = {s.fcr if self.problem.safety.fault_unit == "fcr" else s.index
+                     for s in self.problem.platform.slots
+                     if any((s.core_type.model, m.name) in found for m in s.core_type.modes)}
+            if len(units) < 2:
+                what = "card" if self.problem.safety.fault_unit == "fcr" else "core"
+                raise InputError(f"actor {n.owner} has loss={RECOVER!r}, but under pattern "
+                                 f"{allele.pattern!r} ({allele.variant}) only one {what} of "
+                                 f"platform {self.problem.platform.name!r} can host its node "
+                                 f"{n.node!r}: no other one is left after the loss of that "
+                                 f"{what}. Add WCET entries or core types, or state another "
+                                 f"loss reaction")
 
     def _check_acyclic(self, app: str, scenario: str | None) -> None:
         """No static order can execute a graph with a cycle without tokens.
@@ -290,30 +334,76 @@ class Decoder:
                 if candidates:
                     slot = candidates[key_index(binding[i], len(candidates))]
                 else:
-                    slot, broken = placing.relaxed(i, binding[i])
+                    slot, broken = placing.relaxed(
+                        i, lambda slots, key=binding[i]: slots[key_index(key, len(slots))])
                     violations.extend(broken)
                 placing.place(i, slot)
 
-        # 4. static orders by list scheduling, per combination of the
-        # application scenarios, which the health scenarios list
+        # 4. and 5. recovery, then the static orders by list scheduling, per
+        # combination of the application scenarios, which the health scenarios
+        # list
         priority = x[blocks["priority"]]
         health = None
         combinations: list[Combination] = [()]
         if self.problem.modal:
-            health = self.health(alleles, {nodes[i].name: s for i, s in placing.placed.items()})
+            genes = dict(zip(layout.recovery, x[blocks["recovery"]]))
+            health = self.health(alleles, {nodes[i].name: s for i, s in placing.placed.items()},
+                                 lambda loss: self._recover(loss, placing, genes, violations))
             combinations = list(dict.fromkeys(combination(s) for s in health.scenarios))
-        orders = {c: self.schedule(alleles, active, placing.placed, priority, dict(c))
-                  for c in combinations}
+        orders: dict[Combination, BaseOrder] = {
+            c: self.schedule(alleles, active, priority, dict(c)) for c in combinations}
+        if health is None:
+            per: dict[int, list[str]] = {}
+            for name in orders[()]:
+                per.setdefault(placing.placed[self._index[name]], []).append(name)
+            orders = {(): per}
 
-        # 5. and 6. provisioning, orders of the health scenarios
+        # 6. and 7. provisioning, orders of the health scenarios
         return Decoded(self.assemble(alleles, mode, orders, health), tuple(violations))
 
+    def _recover(self, loss: Loss, placing: _Placement, genes: Mapping[int, float],
+                 violations: list[Violation]) -> dict[str, int]:
+        """The new slots of the nodes that the loss of a unit moves
+        (docs/design.md#recovery-genes), placed group by group as at home.
+        What the decoder has to break is added to ``violations``."""
+        after = placing.without(loss.closed)
+        moving = {self._index[c] for c in loss.copies}
+        load: dict[int, int] = {}
+        if self.recovery == "rule":
+            for name, keys in loss.firing.items():
+                slot = after.placed.get(self._index[name])
+                if slot is not None:
+                    load[slot] = load.get(slot, 0) + after.time(keys, slot)
+        for group in self._groups:
+            members = [i for i in group if i in moving]
+            for pos, i in enumerate(members):
+                keys = loss.firing[self.layout.nodes[i].name]
+                if self.recovery == "rule":
+                    def pick(slots: Sequence[int]) -> int:
+                        # a core in use, then the least loaded, then the first
+                        return min(slots, key=lambda s: (not after.sils[s], load.get(s, 0), s))
+                else:
+                    def pick(slots: Sequence[int], key: float = genes[i]) -> int:
+                        return slots[key_index(key, len(slots))]
+                candidates = after.candidates(i, members[pos + 1:])
+                if candidates:
+                    slot = pick(candidates)
+                else:
+                    slot, broken = after.relaxed(i, pick)
+                    violations.extend(Violation(v.kind, f"{v.subject} on loss of "
+                                                        f"{loss.unit.name}", v.amount)
+                                      for v in broken)
+                after.place(i, slot)
+                load[slot] = load.get(slot, 0) + after.time(keys, slot)
+        return {self.layout.nodes[i].name: after.placed[i] for i in moving}
+
     def schedule(self, alleles: Mapping[str, PatternChoice], active: Sequence[bool],
-                 placed: Mapping[int, int], priority: Sequence[float],
-                 scenarios: Mapping[str, str]) -> dict[int, list[str]]:
-        """The static order of every slot by list scheduling, over the nodes
-        of the chosen patterns in the graphs that ``scenarios`` selects (a
-        scenario per application that has its own)."""
+                 priority: Sequence[float], scenarios: Mapping[str, str]) -> list[str]:
+        """One sequence of the nodes of the chosen patterns in the graphs that
+        ``scenarios`` selects (a scenario per application that has its own),
+        by list scheduling. It respects every dependency and does not depend
+        on the binding, so the static orders that any binding takes from it
+        cannot deadlock."""
         nodes = self.layout.nodes
         succ: list[list[int]] = [[] for _ in nodes]
         indegree = [0] * len(nodes)
@@ -324,18 +414,18 @@ class Decoder:
                 if active[i] and scenarios.get(n.app) in n.scenarios]
         ready = [(priority[i], i) for i in here if indegree[i] == 0]
         heapq.heapify(ready)
-        orders: dict[int, list[str]] = {}
+        order: list[str] = []
         while ready:
             _, i = heapq.heappop(ready)
-            orders.setdefault(placed[i], []).append(nodes[i].name)
+            order.append(nodes[i].name)
             for j in succ[i]:
                 indegree[j] -= 1
                 if indegree[j] == 0:
                     heapq.heappush(ready, (priority[j], j))
-        if sum(len(o) for o in orders.values()) != len(here):
+        if len(order) != len(here):
             raise AssertionError("list scheduling left nodes unscheduled although the "
                                  "dependency graph was checked to be acyclic")
-        return orders
+        return order
 
     # ---- the steps, shared with the exhaustive enumeration ------------------
     def active(self, alleles: Mapping[str, PatternChoice]) -> list[bool]:
@@ -375,16 +465,28 @@ class Decoder:
         the static orders of the used ones, per combination of application
         scenarios: its cores are provisioned, and in a modal problem every
         scenario of ``health`` gets the orders of its combination, restricted
-        to the nodes that fire in it."""
+        to the nodes that fire in it. Orders given as one sequence are split
+        by the bindings of ``health``."""
         problem = self.problem
         merged: dict[int, dict[str, None]] = {}         # the nodes on every used slot
         for per in orders.values():
+            if not isinstance(per, Mapping):
+                if health is None:
+                    raise ValueError("one sequence for all slots needs the bindings of the "
+                                     "health scenarios")
+                split: dict[int, list[str]] = {}
+                for name in per:
+                    split.setdefault(health.home[name], []).append(name)
+                per = split
             for slot, order in per.items():
                 merged.setdefault(slot, {}).update(dict.fromkeys(order))
         bound = {slot: list(merged[slot]) for slot in sorted(merged)}
+        guests: dict[int, list[str]] = {}               # the nodes that recover on a slot
+        for name, slot in (health.recovery if health is not None else {}).items():
+            guests.setdefault(slot, []).append(name)
         cores: dict[int, CoreConfig] = {}
-        for slot, names in bound.items():
-            demands = [self._node[name] for name in names]
+        for slot in sorted({*bound, *guests}):
+            demands = [self._node[name] for name in (*bound.get(slot, ()), *guests.get(slot, ()))]
             sils = {n.required for n in demands}
             if (len(sils) > 1 and not problem.safety.allow_promotion
                     and not problem.platform.slots[slot].core_type.partitionable):
@@ -404,26 +506,29 @@ class Decoder:
                 if (rest := [n for n in names if n not in fired])}
         return Design(patterns, cores, scenarios, problem=problem.name, idle=idle)
 
-    def health(self, alleles: Mapping[str, PatternChoice], binding: Mapping[str, int]
-               ) -> HealthModel:
+    def health(self, alleles: Mapping[str, PatternChoice], binding: Mapping[str, int],
+               recover: Recover | None = None) -> HealthModel:
         """The health scenarios of the chosen patterns under ``binding`` (node
-        name -> slot)."""
-        return compose(self.problem, alleles, binding, self.superposition)
+        name -> slot); ``recover`` places the nodes that a loss moves."""
+        return compose(self.problem, alleles, binding, self.superposition, recover=recover)
 
 
 def decode(problem: Problem, genome: Sequence[float],
-           superposition: Superposition | None = None) -> Decoded:
+           superposition: Superposition | None = None, recovery: str = "genes") -> Decoded:
     """Decode one genome. To decode many, build a :class:`Decoder` once."""
-    return Decoder(problem, superposition).decode(genome)
+    return Decoder(problem, superposition, recovery).decode(genome)
 
 
 class _Placement:
-    """The bindings made so far while one genome is decoded."""
+    """The bindings made so far while one genome is decoded. ``open`` are the
+    slots that a node may go to."""
 
     def __init__(self, problem: Problem, nodes: Sequence[NodeSlot],
                  hosts: Sequence[frozenset[tuple[str, str]]], mode: Sequence[str],
                  relations: Sequence[Sequence[tuple[int, str]]]) -> None:
         self.slots: tuple[Slot, ...] = problem.platform.slots
+        self.open: tuple[int, ...] = tuple(range(len(self.slots)))
+        self.wcet = problem.wcet
         self.models = tuple(s.core_type.model for s in self.slots)
         self.nodes = nodes
         self.hosts = hosts
@@ -432,6 +537,23 @@ class _Placement:
         self.allow_promotion = problem.safety.allow_promotion
         self.placed: dict[int, int] = {}                        # node -> slot
         self.sils: list[dict[int, int]] = [{} for _ in self.slots]   # slot -> SIL -> count
+
+    def without(self, closed: frozenset[int]) -> _Placement:
+        """The placement after the loss of the slots ``closed``: the nodes on
+        them are not placed any more, and none may go there. The nodes that
+        are placed next count for the promotion rule in this placement too,
+        and in every other one made from it: a core is provisioned once, for
+        all nodes that run on it before or after any loss."""
+        after = copy(self)
+        after.open = tuple(s for s in self.open if s not in closed)
+        after.placed = {i: s for i, s in self.placed.items() if s not in closed}
+        return after
+
+    def time(self, keys: frozenset[str], slot: int) -> int:
+        """The largest execution time over ``keys`` on a slot, in its mode; 0
+        for a binding that the WCET table forbids."""
+        return max((self.wcet.get(k, self.models[slot], self.mode[slot]) or 0 for k in keys),
+                   default=0)
 
     def place(self, i: int, slot: int) -> None:
         self.placed[i] = slot
@@ -481,7 +603,7 @@ class _Placement:
         if not rest:
             return []
         i = rest[0]
-        for slot in range(len(self.slots)):
+        for slot in self.open:
             if self.admits(i, slot):
                 self.place(i, slot)
                 tail = self.completion(rest[1:])
@@ -509,7 +631,7 @@ class _Placement:
         """The slots node ``i`` may go to, in slot order. If the later members
         ``rest`` of its group can still be placed after some of them, only
         those."""
-        found = [slot for slot in range(len(self.slots)) if self.admits(i, slot)]
+        found = [slot for slot in self.open if self.admits(i, slot)]
         if found and rest:
             completable = []
             witness: list[int] | None = None
@@ -526,18 +648,20 @@ class _Placement:
                 return completable
         return found
 
-    def relaxed(self, i: int, key: float) -> tuple[int, list[Violation]]:
-        """A slot for a node without candidates, and the rules it breaks:
+    def relaxed(self, i: int, pick: Callable[[Sequence[int]], int]
+                ) -> tuple[int, list[Violation]]:
+        """A slot for a node without candidates, chosen by ``pick``, and the
+        rules it breaks:
         first the placement relations and the promotion rule are dropped,
         then the WCET entry in the slot's mode. The SIL ceiling stays."""
         n = self.nodes[i]
-        found = [slot for slot in range(len(self.slots)) if self.hosts_node(i, slot)]
+        found = [slot for slot in self.open if self.hosts_node(i, slot)]
         wcet_ok = bool(found)
         if not found:
-            found = [slot for slot in range(len(self.slots))
+            found = [slot for slot in self.open
                      if any((self.models[slot], m.name) in self.hosts[i]
                             for m in self.slots[slot].core_type.modes)]
-        slot = found[key_index(key, len(found))]
+        slot = pick(found)
         broken: list[Violation] = []
         count = self.relations_broken(i, slot)
         if count:

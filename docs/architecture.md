@@ -48,17 +48,17 @@ here but not written.
 | Module | Responsibility | Status |
 |---|---|---|
 | `model/fsmsadf.py` | FSM-SADF model: scenarios, channels with named persistent tokens, FSM; validation on construction (token sets match across transitions, every state reachable) | done |
-| `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification (with fault unit and loss reactions), cost model, design constraints (with per-mode bounds) | done |
+| `model/{sdf,platform,wcet,safety,cost,constraints}.py` | parsers into immutable data: SDF application graphs with repetition vector, platform with slot expansion, WCET table, safety specification (with fault unit, loss reactions and migration delay), cost model, design constraints (with per-mode bounds) | done |
 | `model/problem.py` | `Problem` and `load_problem`: the problem file, and the checks across inputs | done |
 | `model/errors.py` | `InputError`: file, element and reason of a malformed input | done |
 | `model/catalogue.py` | pattern catalogue: SafeDSE's records, strict reading, well-formedness checks on construction; templates with modes (`detector`, `variants`, `reactions`; `RoleState`, `LocalMode`, `Reaction`, `Variant`, `PatternTemplate`) and their checks | done |
 | `data/patterns_modes.yaml` | the pattern library: six templates with modes and their sources ([patterns.md](patterns.md)) | done |
 | `model/fsmsadf_input.py` | SDF3's FSM-SADF files: the whole file (`read_fsmsadf`, `FsmSadfFile.to_model` for analysis; free initial tokens kept) and applications with scenarios of their own (`ScenarioApplication`: a graph per scenario, the state machine over the scenarios) | done |
 | `patterns/superpose.py` | guarded superposition at SDF level: admissible patterns per actor (SIL, fault model, exact placeability; for an application with scenarios, those admissible in every graph that holds the actor), component slots, guards, explicit-voter rerouting, placement relations at SDF level and per firing copy; one superposition per scenario graph | done |
-| `patterns/modes.py` | composition of pattern modes into health scenarios: fault units, lost roles, matching reactions and loss reactions, nominal, takeover and post-fault scenarios with their firing nodes, services and the applications that lose the output of the iteration of the fault; output nodes per application; the state machine of the fault hypothesis and its product with the applications' machines (combined scenarios `<health>__<application scenario>`); static orders per scenario from base orders | done (no recovery bindings) |
+| `patterns/modes.py` | composition of pattern modes into health scenarios: fault units, lost roles, matching reactions and loss reactions, nominal, takeover and post-fault scenarios with their firing nodes, services and the applications that lose the output of the iteration of the fault; output nodes per application; the state machine of the fault hypothesis and its product with the applications' machines (combined scenarios `<health>__<application scenario>`); the nodes that a loss moves to other slots, and their slots (recovery bindings); static orders per scenario from base orders | done |
 | `design.py` | the explicit design (pattern and variant per actor; mode, provisioned SIL and partitioning per used core slot; static order per core slot and health scenario; the slots of idle nodes) and its canonical, versioned JSON form; structural validation; the types that decoder and evaluator share (`DesignMismatch`, `Violation`) | done |
-| `decode/layout.py` | genome layout: pattern, binding, priority and core-mode blocks of random keys, bounds, gene names, placement order of the nodes; the pattern gene picks a pattern and its variant; one set of genes for all scenarios of an application, over the union of its scenario graphs | done |
-| `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling (per combination of application scenarios), health scenarios and idle nodes, violations | done (no recovery bindings) |
+| `decode/layout.py` | genome layout: pattern, binding, priority, core-mode and recovery blocks of random keys, bounds, gene names, placement order of the nodes; the pattern gene picks a pattern and its variant; one set of genes for all scenarios of an application, over the union of its scenario graphs | done |
+| `decode/decoder.py` | decoder from genome to design: activation, placement with candidates and lookahead, provisioning, list scheduling (per combination of application scenarios), recovery slots by genes or by a fixed rule, health scenarios and idle nodes, violations | done |
 | `decode/provision.py` | SIL provisioning of a core: promotion versus partitioning | done |
 | `evaluate/bag.py` | binding-aware scenario graphs on unfolded graphs (each firing copy bound and ordered) or hand-written homogeneous graphs: one static-order cycle and one token per core, token parking; merging the graphs of applications that share cores; one model per group of applications for a mapped design with one or more scenarios (each taking the graph of its application scenario), its state machine restricted to the group | done |
 | `model/hsdf.py` | SDF to HSDF unfolding with provenance (`parent`, `copy_index`), copy names that are the same in every scenario of an application, and the three unfolding checks (used by `patterns`, `decode` and `evaluate`) | done |
@@ -206,16 +206,19 @@ costs(problem, cores, demands, patterns) -> Costs
 implemented_sil(demand, core_config, allow_promotion=True) -> int
 
 # decode/ (docs/design.md#genome-and-decoder)
-Decoder(problem, superposition=None)                  # raises InputError if no genome can be decoded
+Decoder(problem, superposition=None, recovery="genes" | "rule")
+                                                       # raises InputError if no genome can be decoded
 Decoder.layout -> Layout; Decoder.decode(genome) -> Decoded(design, violations)
-decode(problem, genome, superposition=None) -> Decoded # a Decoder for one genome
+decode(problem, genome, superposition=None, recovery="genes") -> Decoded # a Decoder for one genome
 # genome: a sequence of layout.size reals in [0, 1]; ValueError otherwise; never fails within bounds
 Layout(patterns: (PatternGene(actor, options), ...), nodes: (NodeSlot, ...),
-       modes: (ModeGene(slot, modes), ...), fixed: {actor: PatternChoice}, notes)
+       modes: (ModeGene(slot, modes), ...), fixed: {actor: PatternChoice}, notes,
+       recovery: (index of a node with a recovery gene, ...))
 # options: (PatternChoice(pattern, variant), ...); Layout.alleles() -> {actor: options}
-Layout.size, .lower, .upper, .blocks: {"pattern"|"binding"|"priority"|"mode": slice}, .names, .actors
+Layout.size, .lower, .upper, .names, .actors,
+      .blocks: {"pattern"|"binding"|"priority"|"mode"|"recovery": slice}
 NodeSlot(name, app, node, parent, owner, copy, key, task_type, required, baseline, patterns, group)
-build_layout(problem, superposition=None) -> Layout; key_index(key, n) -> int   # floor(key * n), capped
+build_layout(problem, superposition=None, recovery="genes") -> Layout; key_index(key, n) -> int   # floor(key * n), capped
 Decoder.placement(alleles, mode), .dependencies(alleles, active), .assemble(alleles, mode, orders)
                                                        # the decoder's steps, used by the enumeration
 provision(problem, slot, mode, demands) -> CoreConfig  # rule 2; promotion versus partitioning
@@ -240,8 +243,10 @@ Record(kind, ok, subject, detail, data)                          # one entry of 
 python -m safesadf.check --problem P --design D [--evaluation E] [--json-report R] [--quiet]
                                                                  # exit status 0 or 1
 # check/modes.py: the checker's composition (single fault) and exact timing
-compose(problem, patterns, choice: {app: {actor: (pattern, variant)}}, binding)
+compose(problem, patterns, choice: {app: {actor: (pattern, variant)}}, binding, others=())
     -> Composition(scenarios: {name: Combined}, transitions, initial, units, actives, outputs)
+Composition.moving: {unit: {app.copy}}, .settled: {unit: {app.copy: slot}}   # who must move, and where to
+Composition.held(health, unit), .awaited(unit) -> {(app, node)}
 groups(problem, composition, orders, times) -> [Group(apps, copies, model, load, exact, observed)]
 mode_period(group, scenarios), reference(group, nominal) -> Fraction
 latency(composition, group, app, unit) -> (value, mu, nominal, fault, lost) | None
@@ -273,14 +278,16 @@ Problem.required_sil(app, actor), .period_bound(app, mode="nominal"), .loss_reac
         .process_safety_time(app) -> int | None,
         .cost_profile,
         .wcet_key(app, actor, scenario=None), .wcet_of(app, actor, core_type, mode, scenario=None),
-        .graphs(app) -> ((scenario | None, SdfGraph), ...), .has_scenarios, .modal,
+        .graphs(app) -> ((scenario | None, SdfGraph), ...), .has_scenarios, .modal, .recovers,
         .require_static(what)      # InputError for scenario applications: static evaluator, enumeration
 # applications: SdfGraph or ScenarioApplication (an SDF3 file of type "fsmsadf")
 SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}, .sinks -> (actor, ...)
 Platform(name, templates, fcrs, slots, core_types, bus)       # slots: one per candidate core
 Platform.template(name) -> FcrTemplate(..., failure_rate); CoreType(..., failure_rate)
 WcetTable.get(task_type, core_type, mode) -> int | None       # None: the binding is forbidden
-SafetySpec(..., risk: RiskSpec | None), CostModel, CostProfile, DesignConstraints  # docs/inputs.md
+SafetySpec(..., risk: RiskSpec | None, recovery: RecoverySpec | None), CostModel, CostProfile,
+DesignConstraints                                             # docs/inputs.md
+RecoverySpec(restart: int, transfer: Fraction).delay(state_size) -> int
 RiskSpec(coverage, beta, mission_time, beta_detected=beta, repair_time=None,
          proof_test_interval=None)                            # hours
 
@@ -311,13 +318,18 @@ slot_layout(patterns) -> (wcet types of slots, slot of each component per patter
 
 # patterns/modes.py (docs/design.md#health-scenarios-and-the-fault-hypothesis)
 compose(problem, patterns: {app.actor: PatternChoice}, binding: {app.copy: slot},
-        superposition=None, hypothesis="single_fault") -> HealthModel   # raises DesignMismatch
+        superposition=None, hypothesis="single_fault",
+        recover: (Loss) -> {app.copy: slot} = None) -> HealthModel   # raises DesignMismatch
+Loss(unit: FaultUnit, closed: {slot}, copies: (app.copy, ...), firing: {app.copy: {wcet key}})
 health_model(problem, design, superposition=None, hypothesis="single_fault") -> HealthModel
 HealthModel(scenarios, machine: StateMachine, units, hypothesis,
             graphs: {app: HsdfGraph | {scenario: HsdfGraph}},
             copies: {app.node: (app.copy, ...)}, outputs: {app: (app.node, ...)},
             roles: {app.node: NodeRole(actor, pattern, role)},
-            scenario_copies, scenario_outputs).names,
+            scenario_copies, scenario_outputs,
+            home: {app.copy: slot}, moves: {unit: {app.copy: slot}}).names,
+            .binding(scenario), .moved(scenario), .recovery -> {app.copy: slot},
+            .held(health, unit) -> {app.node},
             .transitions, .initial, .scenario(name), .firing_copies(name) -> {app.copy: wcet key},
             .health_modes, .in_mode(health), .service(health, app), .mode_firing(health, app),
             .node_copies(node, name), .output_nodes(app, name)
@@ -325,22 +337,25 @@ HealthScenario(name, kind: nominal|takeover|post, unit, firing: {app.node: wcet 
                modes: {app: nominal|takeover|operational|degraded|fail_safe},
                lost: {app},                     # apps that lose the output of the fault iteration
                health, app_scenarios: {app: scenario})   # name: <health>__<app scenario>...
-FaultUnit(name, members: {app.node}, slots); fault_units(problem, binding, copies, granularity=None)
+FaultUnit(name, members: {app.node}, slots, guests: {app.node})
+fault_units(problem, binding, copies, granularity=None, guests={}) -> (FaultUnit, ...)
 StateMachine(transitions, initial).states; product(machines) -> (StateMachine, {state: parts})
-scenario_orders(model, base: {slot: (app.copy, ...)}) -> {scenario: {slot: (app.copy, ...)}}
+scenario_orders(model, base: {slot: (app.copy, ...)} | (app.copy, ...))
+    -> {scenario: {slot: (app.copy, ...)}}               # moved copies need the one sequence
 
 # search/ (docs/design.md#search)
 Settings(evaluations=10000, pop_size=100, seed=1, objectives=("total_cost", "period"),
          workers=1, crossover=0.9, mutation={block: rate}, sigma=0.1, join=0.5,
-         analysis_cache=True)
+         analysis_cache=True, recovery="genes")
 run(problem_path, settings=Settings(), out=None, backend=None, check=True) -> RunResult
 RunResult(settings, problem, front: (FrontMember, ...), evaluations, analysed, feasible,
           seconds, out).best(objective), .checked
 FrontMember(rank, digest, evaluation, objectives, design: Design,
             figures: Evaluation | Analysis, check_ok)
-SearchProblem(problem_path | Problem, objectives, backend=None, workers=1, analysis_cache=True)   # pymoo;
+SearchProblem(problem_path | Problem, objectives, backend=None, workers=1, analysis_cache=True,
+              recovery="genes")                          # pymoo;
     .cache: {digest: Outcome}, .genome: {digest: genome}, .log: [LogEntry], .digests(X), .close()
-Worker(problem, objectives, backend=None, analysis_cache=True).decode(g),
+Worker(problem, objectives, backend=None, analysis_cache=True, recovery="genes").decode(g),
     .evaluate(decoded, full=False), .rate(decoded) -> Outcome, .outcome(g) -> Outcome
 Outcome(digest, objectives, constraints, violations, evaluated).feasible, .violation
 METRICS: {name: (Evaluation | Analysis, Design) -> float}   # total_cost, period, pfh, ...
@@ -357,7 +372,7 @@ DesignDuplicates(keys), crossover_units(layout), non_dominated(points) -> [index
 # backend: a picklable callable without arguments returning an AnalysisBackend; None: SDF3
 safesadf search PROBLEM --out DIR [--seeds 1-10] [--evaluations N] [--pop-size N]
                 [--objectives a,b] [--workers N] [--mutation BLOCK=R] [--join P] [--no-check]
-                [--no-analysis-cache]
+                [--no-analysis-cache] [--recovery genes|rule]
 safesadf analyse PROBLEM DESIGN [--evaluation OUT] [--json OUT] [--check] [--no-latency]
                  [--no-risk]                     # exit status 0, 1 (violation, check), 2 (input)
 ```
@@ -365,7 +380,6 @@ safesadf analyse PROBLEM DESIGN [--evaluation OUT] [--json OUT] [--check] [--no-
 Planned:
 
 ```python
-Decoder with recovery bindings                                     # recovery block
 search with other algorithms and constraint handling (experiment switches)
 ```
 
@@ -373,7 +387,6 @@ search with other algorithms and constraint handling (experiment switches)
 
 Fixed length; one block per kind of decision; every gene a random key in
 [0, 1] that picks entry `⌊k·n⌋` of its list ([design.md](design.md#genome)).
-Implemented: the first four blocks.
 
 | Block | Gene | Decoding |
 |---|---|---|
@@ -381,7 +394,7 @@ Implemented: the first four blocks.
 | Binding | one per node of the unfolded superposed graph (firing copy of an actor or a component slot), active or not; for an application with scenarios, of the union of its scenario graphs | index into the node's candidates: the slots, in slot order, whose type can be certified to the node's SIL and has, in the slot's mode, a WCET entry for every key the node takes in the chosen variant, that meet the placement relations with the nodes placed before it, and after which the rest of its group can still be placed |
 | Priority | one per node | static order per core by priority-driven list scheduling, once per combination of application scenarios, which cannot deadlock |
 | Core mode | one per core slot of a type with more than one operating mode | the mode (execution-time factor and price) of the core |
-| Recovery (planned) | per fault unit, for the nodes on that unit | the same decoding on the surviving cores |
+| Recovery | one per node whose actor has the loss reaction `recover`; none with the fixed rule ([design.md](design.md#fixed-recovery-rule)) | index into the node's candidates among the slots that survive the loss of its own unit, by the same rules as its binding ([design.md](design.md#recovery-genes)) |
 
 SIL promotion and partitioning get no genes: the decoder takes, per core, the
 cheaper of the two. A node without candidates is bound against a rule and

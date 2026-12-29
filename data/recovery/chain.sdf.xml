@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!-- The chain Src -> P -> K of ../library/chain.sdf.xml with a state size per
+     actor (memory/stateSize), which the migration delay of a recovery reads.
+     The state sizes are illustrative. The execution times are those of the
+     WCET table; the ones given here (mode `default`) are not used. -->
+<sdf3 version="1.0" type="sdf">
+  <applicationGraph name="chain">
+    <sdf name="chain" type="Chain">
+      <actor name="Src" type="Src">
+        <port name="o" type="out" rate="1"/>
+      </actor>
+      <actor name="P" type="P">
+        <port name="i" type="in" rate="1"/>
+        <port name="o" type="out" rate="1"/>
+      </actor>
+      <actor name="K" type="K">
+        <port name="i" type="in" rate="1"/>
+      </actor>
+      <channel name="c1" srcActor="Src" srcPort="o" dstActor="P" dstPort="i"/>
+      <channel name="c2" srcActor="P" srcPort="o" dstActor="K" dstPort="i"/>
+    </sdf>
+    <sdfProperties>
+      <actorProperties actor="Src">
+        <processor type="cluster_0" default="true">
+          <executionTime time="1"/>
+          <memory><stateSize max="1"/></memory>
+        </processor>
+      </actorProperties>
+      <actorProperties actor="P">
+        <processor type="cluster_0" default="true">
+          <executionTime time="10"/>
+          <memory><stateSize max="4"/></memory>
+        </processor>
+      </actorProperties>
+      <actorProperties actor="K">
+        <processor type="cluster_0" default="true">
+          <executionTime time="1"/>
+          <memory><stateSize max="2"/></memory>
+        </processor>
+      </actorProperties>
+    </sdfProperties>
+  </applicationGraph>
+</sdf3>

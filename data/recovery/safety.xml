@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Every actor is at SIL 0 and has no pattern, and every actor recovers:
+     after the loss of a card, its nodes continue on a card that is left
+     (docs/design.md#recovery-bindings).
+
+     <recovery>: a moved node pays 5 time units plus 2 per unit of its state
+     size, once, in the takeover iteration. Illustrative. <risk>: the values
+     of ../risk/safety.xml. -->
+<safety fault_model="random_hw" fault_unit="fcr">
+  <default sil="0" loss="recover"/>
+  <recovery restart="5" transfer="2"/>
+  <risk coverage="0.9" beta="0.02" beta_detected="0.01" mission_time="87600"
+        repair_time="8" proof_test_interval="8760"/>
+</safety>

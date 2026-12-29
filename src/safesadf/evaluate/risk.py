@@ -333,6 +333,12 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
     units = health.units
     mine = {n for n in health.roles if split_node(n)[0] == app}
     nominal = health.mode_firing(NOMINAL, app)
+
+    def held(mode: str, u: FaultUnit) -> frozenset[str]:
+        """The application's nodes that fire on ``u`` in a health mode, where
+        a recovery may have moved them."""
+        return health.held(mode, u) & mine
+
     groups = ccf_groups(problem, health)
     grouped = set().union(*groups) if groups else set()
 
@@ -353,19 +359,21 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
         if r > 0:
             out[(a, b)] = out.get((a, b), 0.0) + r
 
-    first: dict[str, tuple[FaultUnit, frozenset[str]]] = {}   # state -> unit, firing nodes
+    first: dict[str, tuple[FaultUnit, str]] = {}      # state -> failed unit, health mode
     tests: dict[str, str] = {}
 
     def enter_post(u: FaultUnit) -> str:
         post = f"{POST}_{u.name}"
         if post not in first:
-            first[post] = (u, health.mode_firing(post, app))
+            first[post] = (u, post)
         return post
 
     for u in units:
         if rates[u.name] == 0:
             continue
-        hit = u.members & mine
+        # the guests of a unit need it for their recovery: a unit that holds
+        # nothing else is lost like a cold spare
+        hit = (u.members | u.guests) & mine
         # a detected loss: the reaction of the composition, where a reaction
         # beyond the process safety time is unsafe (also for an application
         # that a takeover on a shared core only delays); a stop or a switch
@@ -379,11 +387,11 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
         if not hit:
             continue
         # an undetected failure
-        if any(drives_output(problem, health, n) for n in hit & nominal):
+        if any(drives_output(problem, health, n) for n in u.members & nominal):
             add(NOMINAL, UNSAFE, undetected(u))
         else:
             latent = f"{LATENT}_{u.name}"
-            first[latent] = (u, nominal)
+            first[latent] = (u, NOMINAL)
             if params.proof_test_interval is not None:
                 # a proof test finds the failure and the reaction to the
                 # loss follows; a planned switch is not a takeover under
@@ -397,14 +405,15 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
             add(NOMINAL, SAFE, beta_d * c * rate)
 
     # a second failure: detected, the application stops; undetected, unsafe
-    for state, (lost, firing) in first.items():
+    for state, (lost, mode) in first.items():
+        holding = {w.name for w in units if w.name != lost.name and held(mode, w)}
         for w in units:
-            if w.name != lost.name and w.members & firing:
+            if w.name in holding:
                 add(state, SAFE, detected(w))
                 add(state, UNSAFE, undetected(w))
         for g in groups:
             rate = max(rates[name] for name in g)
-            if any(w.members & firing for w in units if w.name in g and w.name != lost.name):
+            if g & holding:
                 add(state, UNSAFE, beta * (1 - c) * rate)
                 add(state, SAFE, beta_d * c * rate)
 

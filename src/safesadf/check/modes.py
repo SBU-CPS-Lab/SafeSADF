@@ -21,7 +21,7 @@ Only the single-fault hypothesis is checked.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -64,7 +64,11 @@ class Composition:
     (application, application scenario) and its output copies. ``roles``
     maps every node (app, node) of the chosen patterns to its actor, pattern
     (``None`` without a catalogue) and role; ``node_of`` every firing copy
-    (``app.copy``) to its node."""
+    (``app.copy``) to its node. ``home`` is the binding before a fault,
+    ``unit_of_slot`` the fault unit of every slot of a hardware unit,
+    ``moving`` the copies that the loss of a unit must move
+    (docs/design.md#recovery-bindings), and ``settled`` the slots that the
+    design gives them; the checker fills it in."""
     scenarios: dict[str, Combined]
     transitions: dict[str, tuple[str, ...]]
     initial: str
@@ -74,6 +78,26 @@ class Composition:
     health_modes: list[str] = field(default_factory=list)
     roles: dict[tuple[str, str], tuple[str, str | None, str]] = field(default_factory=dict)
     node_of: dict[str, tuple[str, str]] = field(default_factory=dict)
+    home: dict[str, int] = field(default_factory=dict)
+    unit_of_slot: dict[int, str] = field(default_factory=dict)
+    moving: dict[str, frozenset[str]] = field(default_factory=dict)
+    settled: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def held(self, health: str, unit: str) -> frozenset[tuple[str, str]]:
+        """The nodes that fire in a health mode and have a copy on ``unit`` in
+        it: at home, unless the mode's own loss moved the copy."""
+        here = self.in_mode(health)
+        fires = {self.node_of[c] for sc in here for c in sc.firing}
+        moved = self.settled.get(here[0].unit, {}) if here else {}
+        if not moved:
+            return self.units[unit] & fires
+        return frozenset(n for c, n in self.node_of.items() if n in fires
+                         and self.unit_of_slot.get(moved.get(c, self.home.get(c))) == unit)
+
+    def awaited(self, unit: str) -> frozenset[tuple[str, str]]:
+        """The nodes with a copy that some other loss moves to ``unit``."""
+        return frozenset(self.node_of[c] for moved in self.settled.values()
+                         for c, s in moved.items() if self.unit_of_slot.get(s) == unit)
 
     def in_mode(self, health: str) -> list[Combined]:
         return [c for c in self.scenarios.values() if c.health == health]
@@ -97,10 +121,11 @@ class _Actor:
 
 
 def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, tuple[str, str]]],
-            binding: Mapping[str, int]) -> Composition:
+            binding: Mapping[str, int], others: Collection[int] = ()) -> Composition:
     """The health scenarios of a pattern choice (``app -> actor -> (pattern,
     variant)``) and a binding of firing copies (``app.copy -> slot``) under
-    the single-fault hypothesis."""
+    the single-fault hypothesis. ``others`` are slots that the design uses
+    only after a loss: their cards or cores can fail too."""
     actives: dict[tuple[str, str | None], Active] = {}
     outputs: dict[tuple[str, str | None], tuple[str, ...]] = {}
     actors: list[_Actor] = []
@@ -174,6 +199,15 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
             key = ([a.name for a in problem.apps].index(member[0]), name)
         unit_of.setdefault(name, set()).add(member)
         order[name] = key
+    if problem.safety.fault_unit != "node":
+        by_card = problem.safety.fault_unit == "fcr"
+        names = {s.index: f"f{s.card}" if by_card else f"s{s.index}" for s in slots}
+        for slot in others:
+            if slot in names and names[slot] not in unit_of:
+                unit_of[names[slot]] = set()
+                order[names[slot]] = (slots[slot].card if by_card else slot,)
+    else:
+        names = {}
     units = {u: frozenset(unit_of[u]) for u in sorted(unit_of, key=lambda u: order[u])}
 
     # health modes: name -> (kind, unit, local modes, services, lost)
@@ -182,10 +216,12 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
                         {a.name: NOMINAL for a in problem.apps}, frozenset())
     following: dict[str, tuple[str, ...]] = {}
     firsts: list[str] = []
+    moving: dict[str, frozenset[str]] = {}
     for u, members in units.items():
         reacting: dict[tuple[str, str], tuple[Mapping, Mapping, str, bool, bool]] = {}
         affected: set[str] = set()
         stopped: set[str] = set()
+        leaving: set[str] = set()
         for x in actors:
             lost = frozenset(r for r, n in x.roles.items() if (x.app, n) in members)
             if not lost:
@@ -203,10 +239,21 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
                                              match.transition is not None, keeps)
             elif problem.safety.loss_of(x.app, x.name) == "fail_safe":
                 stopped.add(x.app)
+            elif problem.safety.loss_of(x.app, x.name) == "recover":
+                # what fires before the fault and lies on the unit continues
+                # elsewhere, in the mode it was in
+                mode0 = nominal(x)
+                gone = {c for s in scenarios_of(x.app) for c in firing(x, mode0, s)
+                        if names.get(binding.get(c)) == u}
+                leaving |= gone
+                reacting[(x.app, x.name)] = (mode0, mode0, "operational", bool(gone), not gone)
             else:
                 off = {r: OFF for r in x.roles}
                 reacting[(x.app, x.name)] = (off, off, "degraded", False, False)
         losing = {app for (app, _), r in reacting.items() if not r[4]}
+        leaving = {c for c in leaving if node_of[c][0] not in stopped}
+        if leaving:
+            moving[u] = frozenset(leaving)
 
         def mode(phase: int) -> tuple[dict, dict]:
             local: dict[tuple[str, str], Mapping] = {}
@@ -284,7 +331,7 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
              for x in actors for role, node in x.roles.items()}
     return Composition(scenarios, transitions, name(*start), units, actives, outputs,
                        [h for h in healths if any(c.health == h for c in scenarios.values())],
-                       roles, node_of)
+                       roles, node_of, dict(binding), names, moving)
 
 
 # ---------------------------------------------------------------------------

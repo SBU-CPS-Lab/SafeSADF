@@ -1,19 +1,24 @@
 """The safety specification: required SIL per actor, fault model, cost profile,
 the fault hypothesis of pattern modes (the unit of a single fault and the
-reaction to the loss of an actor), and the parameters of the risk figure.
+reaction to the loss of an actor), the delay of a recovery, and the
+parameters of the risk figure.
 
 Derived from SafeDSE (``load_safety`` in ``tools/build_dzn.py``, BSD-3-Clause,
 see NOTICE). The parser reads the file alone; the actors it names are checked
 against the application graphs by :class:`~safesadf.model.problem.Problem`.
-The fault unit, the loss reactions and the ``<risk>`` element are SafeSADF's
-additions (docs/inputs.md#fault-units-loss-reactions-and-per-mode-bounds,
+The fault unit, the loss reactions and the ``<recovery>`` and ``<risk>``
+elements are SafeSADF's additions
+(docs/inputs.md#fault-units-loss-reactions-and-per-mode-bounds,
 docs/inputs.md#risk-parameters); SafeDSE's files do not state them and get
-the defaults (no ``<risk>``: the risk figure cannot be computed).
+the defaults (no ``<recovery>``: no actor recovers; no ``<risk>``: the risk
+figure cannot be computed).
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from types import MappingProxyType
 
@@ -26,9 +31,35 @@ FAULT_UNITS = ("fcr", "core", "node")
 """What a single fault takes away: a fault containment region (card) of the
 platform, one core, or one node (an actor or a pattern component with all its
 firing copies) (docs/design.md#fault-units)."""
-LOSS_REACTIONS = ("fail_safe", "drop")
+RECOVER = "recover"
+LOSS_REACTIONS = ("fail_safe", "drop", RECOVER)
 """What happens to an actor whose loss no pattern reaction covers
-(docs/design.md#loss-reactions)."""
+(docs/design.md#loss-reactions): its application stops, the actor stops, or
+its lost nodes continue on surviving cores
+(docs/design.md#recovery-bindings)."""
+
+
+@dataclass(frozen=True)
+class RecoverySpec:
+    """The migration delay of a node that continues on another core after the
+    loss of its own (docs/design.md#migration-delay): ``restart`` time units,
+    plus ``transfer`` time units per unit of the node's state size. The delay
+    is rounded up to a whole time unit; ``transfer`` is exact, so that every
+    reader of the file gets the same delay."""
+    restart: int
+    transfer: Fraction
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "transfer", Fraction(self.transfer))
+        if not isinstance(self.restart, int) or isinstance(self.restart, bool) or self.restart < 0:
+            raise InputError(f"restart={self.restart!r} must be a whole number of time units, "
+                             f"at least 0")
+        if self.transfer < 0:
+            raise InputError(f"transfer={self.transfer} must be at least 0")
+
+    def delay(self, state_size: int) -> int:
+        """The migration delay of a node with this state size."""
+        return self.restart + ceil(self.transfer * state_size)
 
 
 @dataclass(frozen=True)
@@ -69,11 +100,13 @@ class SafetySpec:
     every other actor. ``cost_profile`` is ``None`` when the file names none:
     the cost model's default profile applies. ``fault_unit`` is one of
     :data:`FAULT_UNITS`; ``loss`` holds the loss reactions that the file
-    names, ``default_loss`` applies to every other actor. ``risk`` holds the
-    parameters of the risk figure, ``None`` when the file states none.
+    names, ``default_loss`` applies to every other actor. ``recovery`` holds
+    the migration delay, which must be stated when an actor recovers;
+    ``risk`` holds the parameters of the risk figure, ``None`` when the file
+    states none.
     Without a file, every actor has SIL 0, the fault model is ``random_hw``,
     SIL promotion is allowed, the fault unit is ``fcr``, every loss reaction
-    ``fail_safe``, and there are no risk parameters."""
+    ``fail_safe``, and there are no recovery or risk parameters."""
     fault_model: str = "random_hw"
     cost_profile: str | None = None
     allow_promotion: bool = True
@@ -83,6 +116,7 @@ class SafetySpec:
     default_loss: str = "fail_safe"
     loss: Mapping[str, str] = field(default_factory=dict)
     risk: RiskSpec | None = None
+    recovery: RecoverySpec | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sil", MappingProxyType(dict(self.sil)))
@@ -97,6 +131,14 @@ class SafetySpec:
         for loss in (self.default_loss, *self.loss.values()):
             if loss not in LOSS_REACTIONS:
                 raise InputError(f"loss={loss!r} must be one of {list(LOSS_REACTIONS)}")
+        if RECOVER in (self.default_loss, *self.loss.values()):
+            if self.recovery is None:
+                raise InputError(f"loss={RECOVER!r} needs the migration delay: add "
+                                 f'<recovery restart="..." transfer="..."/>')
+            if self.fault_unit == "node":
+                raise InputError(f"loss={RECOVER!r} needs a fault unit of hardware, 'fcr' or "
+                                 f"'core': with fault_unit='node' the fault is in the software, "
+                                 f"and it would move with the node")
 
     @property
     def actors(self) -> frozenset[str]:
@@ -138,9 +180,26 @@ def parse_safety(path: str | Path) -> SafetySpec:
         reaction = loss_of(a, None)
         if reaction is not None:
             loss[name] = reaction
-    return SafetySpec(fault_model, root.get("cost_profile"),
-                      r.boolean(root, "allow_promotion", True), default_sil, sil,
-                      fault_unit, default_loss, loss, _risk(r))
+    risk, recovery = _risk(r), _recovery(r)
+    try:
+        return SafetySpec(fault_model, root.get("cost_profile"),
+                          r.boolean(root, "allow_promotion", True), default_sil, sil,
+                          fault_unit, default_loss, loss, risk, recovery)
+    except InputError as e:
+        raise e.located(r.path) from None
+
+
+def _recovery(r: Reader) -> RecoverySpec | None:
+    """The ``<recovery>`` element: at most one, with both attributes."""
+    found = r.root.findall("recovery")
+    if not found:
+        return None
+    if len(found) > 1:
+        raise r.error(found[1], "a second <recovery> element")
+    el = found[0]
+    r.number(el, "transfer", minimum=0.0)                       # finite, at least 0
+    return RecoverySpec(r.integer(el, "restart", minimum=0),
+                        Fraction(el.attrib["transfer"].strip()))
 
 
 def _risk(r: Reader) -> RiskSpec | None:

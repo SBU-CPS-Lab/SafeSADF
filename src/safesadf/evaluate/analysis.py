@@ -4,16 +4,17 @@ takeover latency, cost, memory and risk.
 See docs/design.md#analysis-of-a-design. :func:`analyse` combines
 :func:`~safesadf.evaluate.timing.mode_timing`, the cost terms of
 :mod:`~safesadf.evaluate.cost` and :func:`~safesadf.evaluate.risk.risk`; it
-is what ``safesadf analyse`` reports. A design keeps every node on one slot
-in all its scenarios, so the costs and the memory are those of the nodes it
-binds, idle ones included (docs/design.md#idle-nodes), priced as in the
-static case:
+is what ``safesadf analyse`` reports. The costs and the memory are those of
+the nodes it binds, idle ones included (docs/design.md#idle-nodes), priced as
+in the static case. A node that recovers on another slot after a loss counts
+on both slots (docs/design.md#costs-and-memory-of-a-recovery):
 
 * a node's development cost uses the largest baseline of its task type over
   the graphs that hold it (an actor of an application with scenarios may
-  have a type per scenario);
+  have a type per scenario), and the higher of the SILs that its slots
+  implement it at;
 * a slot's memory is the sum of the largest state size of each node bound to
-  it.
+  it in some scenario.
 
 :meth:`Analysis.to_dict` is the evaluation file
 (docs/inputs.md#evaluation-file) with the keys ``mode_periods`` and
@@ -33,7 +34,7 @@ from safesadf.evaluate.backend import AnalysisBackend
 from safesadf.evaluate.cost import Costs, NodeDemand, costs
 from safesadf.evaluate.evaluator import EVALUATION_FORMAT, EVALUATION_VERSION
 from safesadf.evaluate.risk import Risk, risk
-from safesadf.evaluate.timing import ModeTiming, mode_timing
+from safesadf.evaluate.timing import ModeTiming, mode_timing, state_sizes
 from safesadf.model.hsdf import HsdfGraph
 from safesadf.model.problem import Problem
 from safesadf.patterns.modes import HealthModel
@@ -124,13 +125,11 @@ def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = 
         backend = Sdf3Backend()
     timing = mode_timing(problem, design, backend, superposition, latency=latency)
     health = timing.health
-    binding: dict[str, int] = design.idle_binding
-    for name in design.scenarios:
-        binding.update(design.binding(name))
+    bound = [*health.home.items(), *health.recovery.items()]
 
-    state, baseline = _node_figures(problem, health)
+    state = state_sizes(health)
     memory = {s: [0, problem.platform.slots[s].core_type.mem] for s in design.cores}
-    for node, slot in binding.items():
+    for node, slot in bound:
         memory[slot][0] += state[node]
     violations = list(timing.violations)
     for s, (used, cap) in sorted(memory.items()):
@@ -140,8 +139,9 @@ def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = 
     found_costs = None
     if problem.cost_model is not None:
         demands = []
+        baseline = _baselines(problem, health)
         parent = {copy: node for node, copies in health.copies.items() for copy in copies}
-        for node, slot in binding.items():
+        for node, slot in bound:
             app = split_node(node)[0]
             owner = health.roles[parent[node]].actor
             demands.append(NodeDemand(node, slot, problem.required_sil(app, split_node(owner)[1]),
@@ -153,18 +153,14 @@ def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = 
                     {s: (u, c) for s, (u, c) in memory.items()}, tuple(violations), found_risk)
 
 
-def _node_figures(problem: Problem, health: HealthModel
-                  ) -> tuple[dict[str, int], dict[str, int]]:
-    """Per firing copy (``app.copy``): the largest state size and the largest
-    development baseline over the graphs that hold it."""
-    state: dict[str, int] = {}
+def _baselines(problem: Problem, health: HealthModel) -> dict[str, int]:
+    """Per firing copy (``app.copy``), the largest development baseline over
+    the graphs that hold it."""
     baseline: dict[str, int] = {}
-    model = problem.cost_model
     for app, graphs in health.graphs.items():
-        for g in ([graphs] if isinstance(graphs, HsdfGraph) else list(graphs.values())):
+        for g in ([graphs] if isinstance(graphs, HsdfGraph) else graphs.values()):
             for n in g.nodes:
                 copy = f"{app}.{n.name}"
-                state[copy] = max(state.get(copy, 0), n.state_size)
-                if model is not None:
-                    baseline[copy] = max(baseline.get(copy, 0), model.baseline_cost(n.type))
-    return state, baseline
+                baseline[copy] = max(baseline.get(copy, 0),
+                                     problem.cost_model.baseline_cost(n.type))
+    return baseline

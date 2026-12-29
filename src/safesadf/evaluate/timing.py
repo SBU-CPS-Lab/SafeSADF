@@ -49,6 +49,7 @@ from safesadf.evaluate.backend import AnalysisBackend, ScenarioSequence
 from safesadf.evaluate.bag import BoundScenario, GroupModel, group_models, qualify
 from safesadf.evaluate.cost import check_core
 from safesadf.model.fsmsadf import Channel, FsmSadf, Scenario, State
+from safesadf.model.hsdf import HsdfGraph
 from safesadf.model.problem import Problem
 from safesadf.patterns.modes import (NOMINAL, POST, SINGLE_FAULT, TAKEOVER, HealthModel,
                                      health_model)
@@ -413,6 +414,18 @@ def _models(problem: Problem, design: Design, superposition: Superposition | Non
     return health, groups, exec_time
 
 
+def state_sizes(health: HealthModel) -> dict[str, int]:
+    """Per firing copy (``app.copy``), the largest state size over the graphs
+    that hold it."""
+    state: dict[str, int] = {}
+    for app, graphs in health.graphs.items():
+        for g in ([graphs] if isinstance(graphs, HsdfGraph) else graphs.values()):
+            for n in g.nodes:
+                copy = f"{app}.{n.name}"
+                state[copy] = max(state.get(copy, 0), n.state_size)
+    return state
+
+
 def _checked(problem: Problem, design: Design, superposition: Superposition | None,
              hypothesis: str
              ) -> tuple[HealthModel, list[BoundScenario], dict[str, dict[str, int]]]:
@@ -425,6 +438,10 @@ def _checked(problem: Problem, design: Design, superposition: Superposition | No
                              f"of its patterns gives {want}"
                              + (f"; missing {missing}" if missing else "")
                              + (f"; not composed {extra}" if extra else ""))
+    delay: dict[str, int] = {}
+    if health.moves:
+        state = state_sizes(health)
+        delay = {copy: problem.safety.recovery.delay(state[copy]) for copy in health.recovery}
     bound: list[BoundScenario] = []
     exec_time: dict[str, dict[str, int]] = {}
     for s in health.scenarios:
@@ -437,6 +454,8 @@ def _checked(problem: Problem, design: Design, superposition: Superposition | No
         if extra:
             raise DesignMismatch(f"health scenario {s.name!r} binds {extra}, which do not fire "
                                  f"in it")
+        # a moved copy pays its migration delay in the takeover iteration
+        migrating = health.moved(s.name) if s.kind == TAKEOVER else {}
         times: dict[str, int] = {}
         for copy, key in fires.items():
             slot = binding[copy]
@@ -447,7 +466,7 @@ def _checked(problem: Problem, design: Design, superposition: Superposition | No
                 raise DesignMismatch(f"health scenario {s.name!r}: {copy} is bound to slot {slot} "
                                      f"({ct.model}, mode {config.mode!r}), where the WCET table "
                                      f"has no entry for {key!r}: the binding is forbidden")
-            times[copy] = t
+            times[copy] = t + (delay[copy] if copy in migrating else 0)
         exec_time[s.name] = times
         bound.append(BoundScenario(s.name, design.scenarios[s.name], times, s.app_scenarios))
     return health, bound, exec_time

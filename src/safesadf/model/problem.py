@@ -35,7 +35,7 @@ from .cost import CostModel, CostProfile, parse_cost_model
 from .errors import InputError
 from .fsmsadf_input import ScenarioApplication, is_fsmsadf, parse_scenario_app
 from .platform import Platform, parse_platform
-from .safety import SafetySpec, parse_safety
+from .safety import RECOVER, SafetySpec, parse_safety
 from .sdf import SdfActor, SdfGraph, parse_sdf
 from .wcet import WcetTable, parse_wcet
 
@@ -92,12 +92,19 @@ class Problem:
     @property
     def modal(self) -> bool:
         """Whether designs of this problem have health scenarios to compose:
-        the catalogue has a template with modes, or an application has
-        scenarios of its own (docs/design.md#modal-problems). The designs of
-        other problems are static: one scenario in which every pattern
-        component fires."""
-        return self.has_scenarios or (self.catalogue is not None and any(
-            p.has_modes for p in self.catalogue.patterns))
+        the catalogue has a template with modes, an application has scenarios
+        of its own, or an actor recovers on another core after a loss. The
+        designs of other problems are static: one scenario in which every
+        pattern component fires."""
+        return self.has_scenarios or self.recovers or (
+            self.catalogue is not None and any(p.has_modes for p in self.catalogue.patterns))
+
+    @property
+    def recovers(self) -> bool:
+        """Whether the loss reaction of some actor is ``recover``, so that
+        designs may hold recovery bindings (docs/design.md#recovery-bindings)."""
+        return any(self.loss_reaction(g.name, a.name) == RECOVER
+                   for g in self.applications for a in g.actors)
 
     def require_static(self, what: str) -> None:
         """Raise :class:`InputError` when an application has scenarios of its

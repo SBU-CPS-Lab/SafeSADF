@@ -5,8 +5,9 @@ Input files for tests and examples, in the formats described in
 
 ## Origin
 
-All files except `problems/`, `modes/`, `library/`, `risk/`, `tiny/`, `case_study/`, `patterns_modes.yaml` and this file are copies of the inputs of
-[SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
+All files except `problems/`, `modes/`, `library/`, `risk/`, `recovery/`,
+`tiny/`, `case_study/`, `patterns_modes.yaml` and this file are copies of the
+inputs of [SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
 relative paths, with their comments unchanged. Two consequences:
 
 - Comments that point to `docs/inputs.md` or `docs/design.md` refer to the
@@ -44,13 +45,18 @@ so in the file; the failure rates, coverage, common-cause factors, repair
 time and proof-test interval are values of the parameter columns of
 IEC 61508-6:2010, Tables B.10 to B.13, not data of real hardware.
 
+`recovery/` is SafeSADF's own: the reference chain with a state size per actor
+and the loss reaction `recover` for all of them (docs/inputs.md#recovery), on
+the platform, execution times and constraints of `risk/`. Every number in it is
+illustrative and says so in the file.
+
 `tiny/` is SafeSADF's own: two problems small enough to evaluate every
 design (docs/design.md#exhaustive-reference). They use the files of `risk/`
 and `library/` with a platform of one input/output card and two channel
 cards, whose values are those of `risk/platform.xml`, illustrative.
 
-`modes/`, `library/`, `risk/` and `tiny/` use SafeDSE's `cost_model.xml`, so that the
-costs of their designs are computed too.
+`modes/`, `library/`, `risk/`, `recovery/` and `tiny/` use SafeDSE's
+`cost_model.xml`, so that the costs of their designs are computed too.
 
 `case_study/` is SafeSADF's own: the UAV of Medina, Borde and Pautet (IEEE
 SIES 2016) as an application with two criticality scenarios and TMR

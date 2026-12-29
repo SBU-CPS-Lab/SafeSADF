@@ -74,8 +74,9 @@ class Violation:
     bound is exceeded; the per-mode timing reports ``period`` for the nominal
     scenario and ``mode_period`` (``subject`` is ``<application> in
     <scenario>``) for the others (docs/design.md#per-mode-timing). The decoder reports ``placement``, ``promotion`` and
-    ``wcet`` (``subject`` is a node) when it had to bind a node against one of
-    its rules (docs/design.md#violations-of-the-decoder).
+    ``wcet`` (``subject`` is a node, or ``<node> on loss of <unit>`` for its
+    recovery slot) when it had to bind a node against one of its rules
+    (docs/design.md#violations-of-the-decoder).
     """
     kind: str
     subject: str

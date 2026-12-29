@@ -190,9 +190,11 @@ class Risk:
 @dataclass(frozen=True)
 class Safety:
     """``fault_unit`` is ``fcr``, ``core`` or ``node``; ``loss`` maps
-    actors (``actor`` or ``app.actor``) to their loss reaction, ``fail_safe``
-    or ``drop``, with ``default_loss`` for the others; ``risk`` holds the
-    parameters of the risk figure, if the file states them."""
+    actors (``actor`` or ``app.actor``) to their loss reaction, ``fail_safe``,
+    ``drop`` or ``recover``, with ``default_loss`` for the others; ``risk``
+    holds the parameters of the risk figure, if the file states them.
+    ``migration`` is the delay of a node that recovers on another core:
+    (restart, time per unit of state size)."""
     fault_model: str = "random_hw"
     profile: str | None = None
     promotion: bool = True
@@ -202,6 +204,7 @@ class Safety:
     default_loss: str = "fail_safe"
     loss: Mapping[str, str] = field(default_factory=dict)
     risk: Risk | None = None
+    migration: tuple[int, Fraction] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sil", MappingProxyType(dict(self.sil)))
@@ -209,6 +212,12 @@ class Safety:
 
     def loss_of(self, app: str, actor: str) -> str:
         return self.loss.get(f"{app}.{actor}", self.loss.get(actor, self.default_loss))
+
+    def migration_time(self, state: int) -> int:
+        """The delay of a moved node with this state size, rounded up."""
+        restart, per_unit = self.migration
+        whole, part = divmod(per_unit * state, 1)
+        return restart + int(whole) + (part > 0)
 
     @property
     def faults(self) -> frozenset[str]:
@@ -319,9 +328,16 @@ class Problem:
     @property
     def modal(self) -> bool:
         """Whether designs have health scenarios to compose: an application
-        has scenarios, or a template of the catalogue states modes."""
-        return any(isinstance(a, ScenarioApp) for a in self.apps) or any(
+        has scenarios, a template of the catalogue states modes, or an actor
+        recovers."""
+        return self.recovering or any(isinstance(a, ScenarioApp) for a in self.apps) or any(
             p.moded for p in self.catalogue or ())
+
+    @property
+    def recovering(self) -> bool:
+        """Whether some actor's loss reaction is ``recover``."""
+        return any(self.safety.loss_of(app.name, a.name) == "recover"
+                   for app in self.apps for a in app.actors)
 
     def app(self, name: str) -> App:
         for a in self.apps:
@@ -678,7 +694,7 @@ def read_safety(path: str) -> Safety:
         if el is None or "loss" not in el.attrib:
             return fallback
         value = el.attrib["loss"]
-        if value not in ("fail_safe", "drop"):
+        if value not in ("fail_safe", "drop", "recover"):
             raise x.fail(el, f"unknown loss reaction {value!r}")
         return value
 
@@ -695,6 +711,17 @@ def read_safety(path: str) -> Safety:
         found = loss(a, None)
         if found is not None:
             losses[name] = found
+    elements = x.root.findall("recovery")
+    if len(elements) > 1:
+        raise x.fail(elements[1], "a second <recovery> element")
+    migration = (x.int(elements[0], "restart", low=0), x.number(elements[0], "transfer")) \
+        if elements else None
+    fallback = loss(default, "fail_safe") or "fail_safe"
+    if "recover" in (fallback, *losses.values()):
+        if migration is None:
+            raise x.fail(x.root, "loss='recover' without a <recovery> element")
+        if unit == "node":
+            raise x.fail(x.root, "loss='recover' with fault unit 'node'")
     elements = x.root.findall("risk")
     if len(elements) > 1:
         raise x.fail(elements[1], "a second <risk> element")
@@ -708,7 +735,7 @@ def read_safety(path: str) -> Safety:
                     x.number(r, "proof_test_interval", None, positive=True))
     return Safety(fault_model, x.root.get("cost_profile"), x.bool(x.root, "allow_promotion", True),
                   x.int(default, "sil", 0, 0, 4) if default is not None else 0, sil,
-                  unit, loss(default, "fail_safe") or "fail_safe", losses, risk)
+                  unit, fallback, losses, risk, migration)
 
 
 def read_costs(path: str) -> CostModel:

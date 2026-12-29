@@ -40,17 +40,19 @@ class Worker:
     """Decoder and evaluator of one problem.
 
     With ``analysis_cache`` the worker analyses each scenario model once
-    (docs/design.md#cache-of-analysis-results). Raises
+    (docs/design.md#cache-of-analysis-results). ``recovery`` is the decoder's
+    way to find recovery slots, ``genes`` or ``rule``. Raises
     :class:`~safesadf.model.errors.InputError` when the problem lacks an
     input that an objective needs.
     """
 
     def __init__(self, problem: Problem, objectives: Sequence[str] = DEFAULT_OBJECTIVES,
-                 backend: BackendFactory | None = None, analysis_cache: bool = True) -> None:
+                 backend: BackendFactory | None = None, analysis_cache: bool = True,
+                 recovery: str = "genes") -> None:
         self.problem = problem
         self.objectives = metric_names(objectives)
         check_metrics(problem, self.objectives)
-        self.decoder = Decoder(problem)
+        self.decoder = Decoder(problem, recovery=recovery)
         self.kernel = Evaluator(None if backend is None else backend()).backend
         self.backend = CachingBackend(self.kernel) if analysis_cache else self.kernel
         self.evaluator = Evaluator(self.backend)
@@ -101,9 +103,10 @@ _worker: Worker | None = None
 
 
 def _start(problem_path: str, objectives: tuple[str, ...],
-           backend: BackendFactory | None, analysis_cache: bool) -> None:
+           backend: BackendFactory | None, analysis_cache: bool,
+           recovery: str = "genes") -> None:
     global _worker
-    _worker = Worker(load_problem(problem_path), objectives, backend, analysis_cache)
+    _worker = Worker(load_problem(problem_path), objectives, backend, analysis_cache, recovery)
 
 
 def _rate(design: str) -> Outcome:
@@ -147,7 +150,7 @@ class SearchProblem(PymooProblem):
     def __init__(self, problem: str | Path | Problem,
                  objectives: Sequence[str] = DEFAULT_OBJECTIVES,
                  backend: BackendFactory | None = None, workers: int = 1,
-                 analysis_cache: bool = True) -> None:
+                 analysis_cache: bool = True, recovery: str = "genes") -> None:
         if isinstance(problem, Problem):
             if workers > 1:
                 raise ValueError("evaluation in worker processes needs the problem file's path")
@@ -156,7 +159,7 @@ class SearchProblem(PymooProblem):
         else:
             self.path = str(problem)
             loaded = load_problem(self.path)
-        self.worker = Worker(loaded, objectives, backend, analysis_cache)
+        self.worker = Worker(loaded, objectives, backend, analysis_cache, recovery)
         self.objectives = self.worker.objectives
         layout = self.worker.decoder.layout
         super().__init__(n_var=layout.size, n_obj=len(self.objectives),
@@ -166,7 +169,7 @@ class SearchProblem(PymooProblem):
         if workers > 1:
             self._pool = ProcessPoolExecutor(
                 max_workers=workers, initializer=_start,
-                initargs=(self.path, self.objectives, backend, analysis_cache))
+                initargs=(self.path, self.objectives, backend, analysis_cache, recovery))
         self.cache: dict[str, Outcome] = {}
         self.genome: dict[str, tuple[float, ...]] = {}   # digest -> first genome giving it
         self.log: list[LogEntry] = []

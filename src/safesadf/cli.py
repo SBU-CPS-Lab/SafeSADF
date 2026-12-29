@@ -18,7 +18,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from safesadf.decode.layout import BLOCKS
+from safesadf.decode.layout import BLOCKS, RECOVERY_CHOICES
 from safesadf.model.errors import InputError
 from safesadf.search.objectives import DEFAULT_OBJECTIVES, METRICS
 from safesadf.search.operators import DEFAULT_MUTATION
@@ -80,8 +80,11 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--sigma", type=float, default=Settings.sigma,
                    help=f"step of a priority mutation (default {Settings.sigma})")
     s.add_argument("--join", type=float, default=Settings.join,
-                   help="probability that a mutated binding gene copies another one's key "
-                        f"(default {Settings.join})")
+                   help="probability that a mutated binding or recovery gene copies another "
+                        f"one's key (default {Settings.join})")
+    s.add_argument("--recovery", choices=RECOVERY_CHOICES, default=Settings.recovery,
+                   help="where nodes continue that recover after a loss: evolved by genes or "
+                        f"set by a fixed rule (default {Settings.recovery})")
     s.add_argument("--no-analysis-cache", action="store_true",
                    help="analyse every scenario model again (same results, slower)")
     s.add_argument("--no-check", action="store_true",
@@ -111,7 +114,8 @@ def search(args: argparse.Namespace) -> int:
                              objectives=tuple(o.strip() for o in args.objectives.split(",")),
                              workers=args.workers, crossover=args.crossover,
                              mutation=dict(args.mutation), sigma=args.sigma,
-                             join=args.join, analysis_cache=not args.no_analysis_cache)
+                             join=args.join, analysis_cache=not args.no_analysis_cache,
+                             recovery=args.recovery)
                     for k in args.seeds]
     except ValueError as e:
         print(f"safesadf search: {e}", file=sys.stderr)
@@ -166,6 +170,9 @@ def _report(analysis, problem) -> list[str]:
             for unit, value in t.latency(app).items():
                 lines.append(f"  loss of {unit:<16} latency {value:.6g}"
                              + ("" if pst is None else f" (process safety time {pst})"))
+    for unit, moved in t.health.moves.items():
+        lines.append(f"recovery from loss of {unit}: " + ", ".join(
+            f"{n} slot {t.health.home[n]} -> {s}" for n, s in sorted(moved.items())))
     if analysis.costs is not None:
         c = analysis.costs
         lines.append(f"costs: total {c.total} = hardware {c.hardware} + development "

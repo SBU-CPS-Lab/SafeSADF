@@ -1,7 +1,7 @@
 """Genome layout and decoder.
 
-A fixed-length genome of random keys with pattern, binding, priority and
-core-mode blocks (:mod:`~safesadf.decode.layout`) is decoded
+A fixed-length genome of random keys with pattern, binding, priority,
+core-mode and recovery blocks (:mod:`~safesadf.decode.layout`) is decoded
 (:mod:`~safesadf.decode.decoder`) into a design. Placement relations, SIL
 limits, WCET entries and deadlock-free static orders hold by construction;
 the choice between SIL promotion and partitioning is made per core

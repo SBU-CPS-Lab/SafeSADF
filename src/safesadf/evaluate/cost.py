@@ -135,12 +135,18 @@ def development_cost(profile: CostProfile, demands: Iterable[NodeDemand],
                      allow_promotion: bool = True) -> tuple[int, int]:
     """Development and promotion cost. Both divide by 100 once, on the
     total, as SafeDSE does; per-node rounding would differ by up to one unit
-    per node."""
+    per node. A node with a demand on several slots, one of them after a
+    recovery, is developed once, to the highest SIL that one of them
+    implements it at (docs/design.md#costs-and-memory-of-a-recovery)."""
     dev = promo = 0
+    levels: dict[str, tuple[NodeDemand, int]] = {}
     for d in demands:
         if d.slot not in cores:
             raise DesignMismatch(f"{d.node} is bound to slot {d.slot}, which has no core entry")
         sil = implemented_sil(d, cores[d.slot], allow_promotion)
+        if d.node not in levels or sil > levels[d.node][1]:
+            levels[d.node] = (d, sil)
+    for d, sil in levels.values():
         dev += d.baseline * profile.multiplier(sil)
         promo += d.baseline * (profile.multiplier(sil) - profile.multiplier(d.required))
     return dev // 100, promo // 100

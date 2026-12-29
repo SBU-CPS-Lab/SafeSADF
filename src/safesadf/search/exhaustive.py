@@ -26,6 +26,7 @@ from pathlib import Path
 from safesadf.check.checker import Checker
 from safesadf.decode.decoder import Decoded, Decoder
 from safesadf.design import Design, PatternChoice
+from safesadf.model.errors import InputError
 from safesadf.model.problem import Problem, load_problem
 from safesadf.search.objectives import DEFAULT_OBJECTIVES, Figures, Outcome, digest, metric_names
 from safesadf.search.problem import BackendFactory, Worker, _rate, _start
@@ -58,10 +59,15 @@ def enumerate_designs(problem: Problem | Decoder, symmetry: bool = True) -> Iter
 
     Raises :class:`~safesadf.model.errors.InputError` when an application has
     scenarios of its own: their orders would have to be enumerated per
-    combination of the scenarios.
+    combination of the scenarios. The same holds when an actor recovers after
+    a loss: every binding would have to be combined with every recovery
+    binding of each fault unit.
     """
-    (problem.problem if isinstance(problem, Decoder) else problem).require_static(
-        "the exhaustive enumeration")
+    stated = problem.problem if isinstance(problem, Decoder) else problem
+    stated.require_static("the exhaustive enumeration")
+    if stated.recovers:
+        raise InputError("the exhaustive enumeration does not list recovery bindings: state "
+                         "another loss reaction than 'recover' in the safety specification")
     decoder = problem if isinstance(problem, Decoder) else Decoder(problem)
     seen: set[str] = set()
     alleles = decoder.layout.alleles()

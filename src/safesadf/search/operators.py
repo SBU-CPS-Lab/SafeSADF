@@ -1,17 +1,17 @@
 """Variation operators that respect the blocks of the genome.
 
 The genome is a vector of random keys in [0, 1] (docs/design.md#genome). The
-pattern, binding and mode genes pick an entry from a list; the priority genes
-only matter through their order. The operators treat the blocks accordingly
-(docs/design.md#operators):
+pattern, binding, mode and recovery genes pick an entry from a list; the
+priority genes only matter through their order. The operators treat the blocks
+accordingly (docs/design.md#operators):
 
 - :class:`BlockCrossover` exchanges *units* between two parents with
   probability one half each: an actor's pattern gene together with the
-  binding genes of all its nodes, every priority gene on its own, every mode
-  gene on its own;
-- :class:`BlockMutation` draws a new key for a pattern, binding or mode gene,
-  and moves a priority key by a normal step, each gene with the probability
-  of its block;
+  binding and recovery genes of all its nodes, every priority gene on its
+  own, every mode gene on its own;
+- :class:`BlockMutation` draws a new key for a pattern, binding, mode or
+  recovery gene, and moves a priority key by a normal step, each gene with the
+  probability of its block;
 - :class:`DesignDuplicates` treats two genomes as duplicates when they decode
   to the same design.
 """
@@ -32,25 +32,29 @@ __all__ = ["BlockCrossover", "BlockMutation", "DEFAULT_MUTATION", "DesignDuplica
 #: Expected number of mutated genes per block and offspring; the per-gene
 #: probability is this number divided by the block's length (at most 1).
 DEFAULT_MUTATION: Mapping[str, float] = {"pattern": 1.0, "binding": 1.0, "priority": 1.0,
-                                         "mode": 1.0}
+                                         "mode": 1.0, "recovery": 1.0}
 
 
 def crossover_units(layout: Layout) -> list[list[int]]:
     """The gene indices that crossover keeps together: per actor, its pattern
-    gene (if any) and the binding genes of its nodes (its firing copies and
-    their component slots); then every priority and every mode gene alone.
+    gene (if any) and the binding and recovery genes of its nodes (its firing
+    copies and their component slots); then every priority and every mode
+    gene alone.
 
     An actor's pattern decides which of its nodes fire and which placement
     relations hold between them, and the binding gene of a node picks from
     candidates that depend on the nodes of its group placed before it
     (docs/design.md#placement); a binding gene taken without the rest of its
-    actor would pick from a different list."""
+    actor would pick from a different list. The recovery gene of a node picks
+    from candidates that depend on where the node was placed at home."""
     blocks = layout.blocks
     pattern_of = {g.actor: blocks["pattern"].start + i for i, g in enumerate(layout.patterns)}
     units: dict[str, list[int]] = {a: ([pattern_of[a]] if a in pattern_of else [])
                                    for a in layout.actors}
     for i, n in enumerate(layout.nodes):
         units[n.owner].append(blocks["binding"].start + i)
+    for i, node in enumerate(layout.recovery):
+        units[layout.nodes[node].owner].append(blocks["recovery"].start + i)
     out = [u for u in units.values() if u]
     out += [[k] for k in range(blocks["priority"].start, blocks["priority"].stop)]
     out += [[k] for k in range(blocks["mode"].start, blocks["mode"].stop)]
@@ -90,7 +94,8 @@ class BlockMutation(Mutation):
     another binding gene of the same genome instead of drawing a new one. Two
     nodes with the same candidate list and the same key are bound to the same
     core, so a join moves a node onto a core that another node uses: the step
-    by which a cheaper design shares cores (docs/design.md#operators)."""
+    by which a cheaper design shares cores (docs/design.md#operators). A
+    recovery gene is mutated like a binding gene, within its own block."""
 
     def __init__(self, layout: Layout, rates: Mapping[str, float] | None = None,
                  sigma: float = 0.1, join: float = 0.5) -> None:
@@ -105,7 +110,7 @@ class BlockMutation(Mutation):
         self.rates = rates
         self.sigma = sigma
         self.join = join
-        self.binding = layout.blocks["binding"]
+        self.joining = [layout.blocks[b] for b in ("binding", "recovery")]
         self.prob_gene = np.zeros(layout.size)
         self.redraw = np.zeros(layout.size, dtype=bool)
         for name, sl in layout.blocks.items():
@@ -118,17 +123,19 @@ class BlockMutation(Mutation):
         X = np.array(X, dtype=float, copy=True)
         hit = random_state.random(X.shape) < self.prob_gene
         joined = np.zeros_like(hit)
-        b = self.binding
-        n = b.stop - b.start
-        if n > 1:
+        for b in self.joining:
+            n = b.stop - b.start
+            if n < 2:
+                continue
             joined[:, b] = hit[:, b] & (random_state.random((X.shape[0], n)) < self.join)
+            rows, cols = np.nonzero(joined[:, b])
+            if len(rows):
+                # another gene of the block: shift by 1 .. n-1 positions, cyclically
+                other = (cols + random_state.integers(1, n, len(rows))) % n
+                # sources read before any change below
+                X[rows, b.start + cols] = X[rows, b.start + other]
         redraw = hit & self.redraw & ~joined
         step = hit & ~self.redraw
-        rows, cols = np.nonzero(joined)
-        if len(rows):
-            # another gene of the block: shift by 1 .. n-1 positions, cyclically
-            other = b.start + (cols - b.start + random_state.integers(1, n, len(rows))) % n
-            X[rows, cols] = X[rows, other]           # sources read before any change below
         X[redraw] = random_state.random(int(redraw.sum()))
         X[step] = np.clip(X[step] + random_state.normal(0.0, self.sigma, int(step.sum())),
                           0.0, 1.0)

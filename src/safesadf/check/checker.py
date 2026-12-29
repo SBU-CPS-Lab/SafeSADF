@@ -28,18 +28,23 @@ Record kinds, in the order they are made:
 ``load_bound``  per group: the period is at least the busiest core's load
 ``cost``        the cost terms; the claim is right
 
-A problem whose catalogue has templates with modes, or with an application
-that has scenarios of its own, is *modal*: its designs have health scenarios,
-which the checker composes itself (:mod:`.modes`,
+A problem whose catalogue has templates with modes, with an application that
+has scenarios of its own, or with an actor that recovers, is *modal*: its
+designs have health scenarios, which the checker composes itself (:mod:`.modes`,
 docs/design.md#independent-checker). Their records differ:
 
 ``design``       as above, with any number of scenarios
 ``pattern``      the variant is one of the template's
 ``scenarios``    the design names exactly the composed scenarios; every node
-                 keeps its slot in all of them
+                 keeps its slot in all of them, unless it recovers
+``recovery``     per fault unit whose loss moves nodes: exactly the nodes of
+                 recovering actors that fire on the unit before the fault
+                 move, to a slot outside it, the same in all its scenarios
 ``activation``, ``order``, ``wcet``  per scenario
 ``placement``, ``sil``, ``isolation``, ``memory``, ``cost``  over every node
-                 bound in some scenario
+                 bound in some scenario, on its slot before a fault and on
+                 the one where it recovers; the placement relations also
+                 after every recovery
 ``period``       per group: the exact guaranteed period over every scenario
                  sequence; the claim is right
 ``mode_period``  per group and health mode: the exact period, the bound of the
@@ -57,7 +62,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
@@ -275,11 +280,12 @@ class _Run:
         self._order(scenario, actives, nodes, binding, orders)
         times = self._wcet(d, scenario, nodes, binding, ev)
         self._placement(actives, binding)
-        self._sil(d, nodes, binding)
-        self._isolation(d, nodes, binding)
-        self._memory(d, nodes, binding, ev)
+        places = {n: (s,) for n, s in binding.items()}
+        self._sil(d, nodes, places)
+        self._isolation(d, nodes, places)
+        self._memory(d, nodes, places, ev)
         self._period(scenario, actives, nodes, orders, times, ev)
-        self._cost(d, nodes, binding, ev)
+        self._cost(d, nodes, places, ev)
         return self._static_risk(ev)
 
     def _done(self) -> Report:
@@ -585,11 +591,12 @@ class _Run:
         return self.p.safety.required(app, f.node.owner)
 
     def _sil(self, d: DesignFile, nodes: dict[str, tuple[str, Firing]],
-             binding: dict[str, int]) -> None:
-        for n, (app, f) in nodes.items():
-            if n not in binding or binding[n] not in d.cores:
+             places: Mapping[str, Sequence[int]]) -> None:
+        for n, s in ((n, s) for n in nodes for s in places.get(n, ())):
+            if s not in d.cores:
                 continue
-            s, cc = binding[n], d.cores[binding[n]]
+            app, f = nodes[n]
+            cc = d.cores[s]
             need = self._required(app, f)
             implemented = need if cc.partitioned else cc.sil
             bad = []
@@ -599,7 +606,7 @@ class _Run:
                 bad.append(f"{n} would be promoted from SIL {need} to {implemented} on "
                            f"unpartitioned slot {s}, but the safety specification forbids "
                            f"promotion")
-            self.add("sil", not bad, n,
+            self.add("sil", not bad, n if s == places[n][0] else f"{n} recovered on slot {s}",
                      "; ".join(bad) if bad else
                      f"requires SIL {need}, implemented at SIL {implemented} on slot {s} "
                      f"(provisioned to SIL {cc.sil}, "
@@ -610,14 +617,14 @@ class _Run:
                 self.failed.add("sil")
 
     def _isolation(self, d: DesignFile, nodes: dict[str, tuple[str, Firing]],
-                   binding: dict[str, int]) -> None:
+                   places: Mapping[str, Sequence[int]]) -> None:
         slots = self.p.platform.slots
         for s, cc in sorted(d.cores.items()):
             if s >= len(slots):
                 continue
             ct = slots[s].core
             hosted = sorted({self._required(app, f) for n, (app, f) in nodes.items()
-                             if binding.get(n) == s})
+                             if s in places.get(n, ())})
             bad = []
             if cc.sil > ct.max_sil:
                 bad.append(f"slot {s} ({ct.model}) is provisioned to SIL {cc.sil}, but its type "
@@ -639,7 +646,7 @@ class _Run:
 
     # ---- figures ---------------------------------------------------------
     def _memory(self, d: DesignFile, nodes: dict[str, tuple[str, Firing]],
-                binding: dict[str, int], ev: EvaluationFile | None) -> None:
+                places: Mapping[str, Sequence[int]], ev: EvaluationFile | None) -> None:
         if self.not_computed("memory", ("design", "core", "activation")):
             return
         slots = self.p.platform.slots
@@ -647,7 +654,7 @@ class _Run:
         state_of = getattr(self, "state_of", {})
         for s in sorted(d.cores):
             used = sum(state_of.get(n, f.node.state) for n, (_, f) in nodes.items()
-                       if binding.get(n) == s)
+                       if s in places.get(n, ()))
             cap = slots[s].core.mem
             bad = []
             if used > cap:
@@ -754,12 +761,12 @@ class _Run:
         self.figures["period"] = period_of
 
     def _cost(self, d: DesignFile, nodes: dict[str, tuple[str, Firing]],
-              binding: dict[str, int], ev: EvaluationFile | None) -> None:
+              places: Mapping[str, Sequence[int]], ev: EvaluationFile | None) -> None:
         if self.not_computed("cost", ("design", "pattern", "pattern choice", "core",
                                       "activation", "sil", "isolation")):
             return
         p = self.p
-        if [n for n in nodes if n not in binding]:
+        if [n for n in nodes if not places.get(n)]:
             self.add("cost", False, "design", "not computed: some firing node is not bound",
                      computed=False, blocked_by=["order"])
             return
@@ -780,9 +787,9 @@ class _Run:
                     + sum(slots[s].core.modes[d.cores[s].mode] for s in used))
         dev = promo = 0
         for n, (app, f) in nodes.items():
-            cc = d.cores[binding[n]]
             need = self._required(app, f)
-            sil = need if cc.partitioned else cc.sil
+            # one development, to the highest SIL that one of its cores asks
+            sil = max(need if d.cores[s].partitioned else d.cores[s].sil for s in places[n])
             base = base_of.get(n, p.costs.base(f.node.cost_type))
             dev += base * mult[sil]
             promo += base * (mult[sil] - mult[need])
@@ -821,18 +828,24 @@ class _Run:
         resting = {n: slot for slot, nodes in d.idle for n in nodes}
         binding: dict[str, int] = dict(resting)
         moved: list[str] = []
-        for name in sorted(orders):
+        away: dict[str, dict[str, int]] = {}            # scenario -> node -> other slot
+        # with recoveries, the slot before a fault is that of the nominal
+        # scenarios, and slots used only after one have fault units too
+        first = (lambda n: (not n.startswith(composition.NOMINAL), n)) if p.recovering else None
+        for name in sorted(orders, key=first):
             for slot, order in orders[name].items():
                 for n in order:
                     if binding.setdefault(n, slot) != slot:
                         moved.append(f"{n} is bound to slot {binding[n]} and, in {name!r}, to "
                                      f"slot {slot}")
+                        away.setdefault(name, {})[n] = slot
+        others = {s for per in away.values() for s in per.values()} if p.recovering else ()
         comp = None
         if picks is not None and "pattern" not in self.failed:
             choice = {app: {actor: (pid, d.patterns[f"{app}.{actor}"][1])
                             for actor, pid in per.items()} for app, per in picks.items()}
             try:
-                comp = composition.compose(p, self.pats, choice, binding)
+                comp = composition.compose(p, self.pats, choice, binding, others)
             except composition.CompositionError as e:
                 self.add("scenarios", False, "design", f"cannot be composed: {e}")
         if comp is None:
@@ -847,6 +860,10 @@ class _Run:
             return self._done()
 
         want, have = list(comp.scenarios), set(d.scenarios)
+        if p.recovering:                                # judged per unit by _recovery
+            moved = [f"{sorted(per)} change their slot in {name!r}, before any fault"
+                     for name, per in away.items()
+                     if name in comp.scenarios and comp.scenarios[name].unit is None]
         bad = list(moved)
         missing = [s for s in want if s not in have]
         if missing:
@@ -858,9 +875,17 @@ class _Run:
                  "; ".join(bad) if bad else
                  f"the design names the {len(want)} composed scenarios over "
                  f"{len(comp.units)} fault units ({p.safety.fault_unit}), and every node keeps "
-                 f"its slot", composed=want, units=sorted(comp.units))
+                 f"its slot" + (" unless it recovers" if comp.moving else ""),
+                 composed=want, units=sorted(comp.units))
         if bad:
             self.failed.add("scenarios")
+        if p.recovering:
+            self._recovery(comp, orders, away)
+        places = {n: [s] for n, s in binding.items()}
+        for per in comp.settled.values():
+            for n, s in per.items():
+                if s not in places[n]:
+                    places[n].append(s)
 
         if resting:
             self._idle(d, comp, resting)
@@ -887,7 +912,7 @@ class _Run:
             here = {n: s for s, order in orders[name].items() for n in order}
             self._mode_activation(name, sc, here)
             self._mode_order(name, comp, sc, here, orders[name])
-            times[name] = self._mode_wcet(d, name, sc, here, ev)
+            times[name] = self._mode_wcet(d, name, comp, sc, here, ev)
         if ev is not None:
             wrong = sorted(set(ev.exec_time) - set(comp.scenarios))
             if wrong:
@@ -895,13 +920,59 @@ class _Run:
                          f"the evaluation reports times for scenarios {wrong} that the "
                          f"composition does not have", scenarios=wrong)
         self._mode_placement(comp, binding)
-        self._sil(d, nodes, binding)
-        self._isolation(d, nodes, binding)
-        self._memory(d, nodes, binding, ev)
+        for u, per in comp.settled.items():
+            # the binding after the loss: what the unit held is gone
+            after = {n: s for n, s in binding.items() if comp.unit_of_slot.get(s) != u} | per
+            self._mode_placement(comp, after, u, per)
+        self._sil(d, nodes, places)
+        self._isolation(d, nodes, places)
+        self._memory(d, nodes, places, ev)
         self._mode_timing(comp, orders, times, ev)
-        self._cost(d, nodes, binding, ev)
+        self._cost(d, nodes, places, ev)
         self._risk(comp, ev)
         return self._done()
+
+    def _recovery(self, comp: composition.Composition,
+                  orders: dict[str, dict[int, tuple[str, ...]]],
+                  away: dict[str, dict[str, int]]) -> None:
+        """A record per fault unit whose loss moves nodes, or in whose
+        scenarios the design moves some (docs/design.md#recovery-bindings).
+        Notes the new slots in the composition."""
+        slots = self.p.platform.slots
+        for u in comp.units:
+            must = comp.moving.get(u, frozenset())
+            mine = [sc for sc in comp.scenarios.values() if sc.unit == u and sc.name in orders]
+            bad: list[str] = []
+            settled: dict[str, int] = {}
+            for sc in mine:
+                went = away.get(sc.name, {})
+                wrong = sorted(set(went) - must)
+                if wrong:
+                    bad.append(f"{wrong} change their slot in {sc.name!r}, but the loss of {u} "
+                               f"does not move them")
+                stay = sorted(n for n in must if n in sc.firing and n not in went)
+                if stay:
+                    bad.append(f"{stay} are lost with {u} and recover, but keep their slot in "
+                               f"{sc.name!r}")
+                for n, s in sorted(went.items()):
+                    if s >= len(slots):
+                        bad.append(f"{n} recovers on slot {s}, which does not exist")
+                    elif comp.unit_of_slot[s] == u:
+                        bad.append(f"{n} recovers on slot {s}, which is lost with {u}")
+                    if settled.setdefault(n, s) != s:
+                        bad.append(f"{n} recovers on slot {settled[n]} and, in {sc.name!r}, on "
+                                   f"slot {s}")
+            if not must and not bad:
+                continue
+            if settled:
+                comp.settled[u] = settled
+            self.add("recovery", not bad, f"loss of {u}",
+                     "; ".join(bad) if bad else
+                     f"the {len(must)} lost nodes that recover continue on slots "
+                     f"{sorted(set(settled.values()))}; no other node moves",
+                     unit=u, moved={n: [comp.home[n], s] for n, s in sorted(settled.items())})
+            if bad:
+                self.failed.add("recovery")
 
     def _idle(self, d: DesignFile, comp: composition.Composition,
               resting: dict[str, int]) -> None:
@@ -974,8 +1045,9 @@ class _Run:
         if bad:
             self.failed.add("order")
 
-    def _mode_wcet(self, d: DesignFile, name: str, sc: composition.Combined,
-                   here: dict[str, int], ev: EvaluationFile | None) -> dict[str, int]:
+    def _mode_wcet(self, d: DesignFile, name: str, comp: composition.Composition,
+                   sc: composition.Combined, here: dict[str, int],
+                   ev: EvaluationFile | None) -> dict[str, int]:
         slots = self.p.platform.slots
         claimed = ev.exec_time.get(name, {}) if ev is not None else {}
         times: dict[str, int] = {}
@@ -985,6 +1057,11 @@ class _Run:
             s = here[n]
             ct, mode = slots[s].core, d.cores[s].mode
             t = self.p.wcet.time(key, ct.model, mode)
+            # a node that recovers pays its migration in the takeover iteration
+            delay = self.p.safety.migration_time(self.state_of[n]) \
+                if sc.kind == composition.TAKEOVER and n in comp.moving.get(sc.unit, ()) else 0
+            if t is not None:
+                t += delay
             bad = []
             if t is None:
                 bad.append(f"the WCET table has no entry for {key!r} on {ct.model!r} in mode "
@@ -994,10 +1071,12 @@ class _Run:
                 times[n] = t
             if ev is not None and claimed.get(n) != t:
                 bad.append(f"the evaluation reports execution time {claimed.get(n)}, the table "
-                           f"gives {t}")
+                           f"gives {t}" + (f" with the migration delay {delay}" if delay else ""))
             self.add("wcet", not bad, f"{n} in {name}",
-                     "; ".join(bad) if bad else f"{t} for {key!r} on slot {s} ({ct.model}, {mode})",
+                     "; ".join(bad) if bad else f"{t} for {key!r} on slot {s} ({ct.model}, {mode})"
+                     + (f", of which {delay} for its migration" if delay else ""),
                      scenario=name, key=key, slot=s, core_type=ct.model, mode=mode, time=t,
+                     **({"migration": delay} if delay else {}),
                      **({"claimed": claimed.get(n)} if ev is not None else {}))
         if ev is not None:
             extra = sorted(set(claimed) - set(sc.firing))
@@ -1007,8 +1086,13 @@ class _Run:
                          nodes=extra)
         return times
 
-    def _mode_placement(self, comp: composition.Composition, binding: dict[str, int]) -> None:
+    def _mode_placement(self, comp: composition.Composition, binding: dict[str, int],
+                        lost: str | None = None, moved: Mapping[str, int] | None = None) -> None:
+        """The placement relations under a binding. After the loss of unit
+        ``lost``, only those of the nodes that ``moved`` have changed; a node
+        that is lost and does not move has none."""
         slots = self.p.platform.slots
+        after = "" if lost is None else f" after the loss of {lost}"
         done: set[tuple[str, str, str]] = set()
         for (app, _), act in comp.actives.items():
             for pair in act.pairs:
@@ -1018,6 +1102,9 @@ class _Run:
                     if (u, v, pair.relation) in done:
                         continue
                     done.add((u, v, pair.relation))
+                    if moved is not None and (not {u, v} & set(moved)
+                                              or u not in binding or v not in binding):
+                        continue
                     free = [x for x in (u, v) if x not in binding]
                     if free:
                         self.add("placement", True, f"{u}/{v}",
@@ -1028,9 +1115,9 @@ class _Run:
                         continue
                     a, b = slots[binding[u]], slots[binding[v]]
                     ok = relation_holds(pair.relation, a, b)
-                    self.add("placement", ok, f"{u}/{v}",
+                    self.add("placement", ok, f"{u}/{v}{after}",
                              f"{pair.relation} between {u} and {v} ({pair.pattern!r} of "
-                             f"{app}.{pair.owner}): slots {a.index}/{b.index}, cards "
+                             f"{app}.{pair.owner}){after}: slots {a.index}/{b.index}, cards "
                              f"{a.card}/{b.card}, core types {a.core.model}/{b.core.model}"
                              + ("" if ok else ": violated"),
                              relation=pair.relation, nodes=[u, v], owner=f"{app}.{pair.owner}",
@@ -1042,7 +1129,8 @@ class _Run:
     def _mode_timing(self, comp: composition.Composition,
                      orders: dict[str, dict[int, tuple[str, ...]]],
                      times: dict[str, dict[str, int]], ev: EvaluationFile | None) -> None:
-        needs = ("design", "pattern choice", "core", "scenarios", "activation", "order", "wcet")
+        needs = ("design", "pattern choice", "core", "scenarios", "recovery", "activation",
+                 "order", "wcet")
         if self.not_computed("period", needs):
             for kind in ("mode_period", "latency"):
                 self.not_computed(kind, needs)
@@ -1197,7 +1285,8 @@ class _Run:
         groups = riskfig.ccf_groups(p, comp)
         mission = params.mission
         hours = Decimal(mission.numerator) / Decimal(mission.denominator)
-        needs = ("design", "pattern choice", "core", "scenarios", "activation", "order", "wcet")
+        needs = ("design", "pattern choice", "core", "scenarios", "recovery", "activation",
+                 "order", "wcet")
         said = "" if ev is None else \
             ", as reported" if claim is not None else ", not reported in the evaluation file"
         found: dict[str, riskfig.AppFigure] = {}

@@ -23,14 +23,15 @@ from .errors import InputError
 from .fsmsadf_input import FsmSadfFile, ScenarioApplication, parse_scenario_app, read_fsmsadf
 from .platform import Platform, parse_platform
 from .problem import Problem, load_problem
-from .safety import RiskSpec, SafetySpec, parse_safety
+from .safety import RecoverySpec, RiskSpec, SafetySpec, parse_safety
 from .sdf import SdfActor, SdfChannel, SdfGraph, parse_sdf
 from .wcet import WcetTable, parse_wcet
 
 __all__ = [
     "Catalogue", "CostModel", "CostProfile", "DesignConstraints", "FsmSadfFile", "InputError",
     "LocalMode",
-    "Pattern", "PatternTemplate", "Platform", "Problem", "Reaction", "RiskSpec", "RoleState",
+    "Pattern", "PatternTemplate", "Platform", "Problem", "Reaction", "RecoverySpec", "RiskSpec",
+    "RoleState",
     "SafetySpec", "ScenarioApplication",
     "SdfActor", "SdfChannel", "SdfGraph", "Variant", "WcetTable",
     "load_catalogue", "load_problem",

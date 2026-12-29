@@ -15,6 +15,8 @@ Contents
   - [Applications with scenarios](#applications-with-scenarios)
   - [Switching at iteration boundaries](#switching-at-iteration-boundaries)
   - [Bindings per scenario](#bindings-per-scenario)
+  - [Recovery bindings](#recovery-bindings)
+  - [Migration delay](#migration-delay)
   - [Hand-built examples](#hand-built-examples)
 - [Timing analysis](#timing-analysis)
   - [Binding-aware scenario graphs](#binding-aware-scenario-graphs)
@@ -47,6 +49,7 @@ Contents
   - [Static evaluation](#static-evaluation)
   - [Per-mode timing](#per-mode-timing)
   - [Analysis of a design](#analysis-of-a-design)
+  - [Costs and memory of a recovery](#costs-and-memory-of-a-recovery)
   - [Risk figure](#risk-figure)
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
@@ -55,6 +58,8 @@ Contents
   - [Static orders per combination](#static-orders-per-combination)
   - [Variants of a pattern](#variants-of-a-pattern)
   - [Placement](#placement)
+  - [Recovery genes](#recovery-genes)
+  - [Fixed recovery rule](#fixed-recovery-rule)
   - [Interchangeable core slots](#interchangeable-core-slots)
   - [Violations of the decoder](#violations-of-the-decoder)
   - [Provisioning, platform and static orders](#provisioning-platform-and-static-orders)
@@ -114,7 +119,8 @@ and gives:
 - `nominal`: every actor in the nominal mode of its variant.
 - For every fault unit that the binding uses and whose loss leaves an
   application running: `takeover_<unit>`, when a reaction of an affected
-  actor has a transition mode, and `post_<unit>`, which is absorbing.
+  actor has a transition mode or a node recovers on another core, and
+  `post_<unit>`, which is absorbing.
 
 The **lost roles** of an actor are the roles of its pattern whose node has a
 firing copy bound to the unit (for an actor without a pattern, the actor). The
@@ -125,7 +131,10 @@ without a matching reaction follows its loss reaction
 ([Loss reactions](#loss-reactions)). In the takeover scenario, actors whose
 reaction has a transition are in that mode. The other actors that react are
 already in their post-fault mode: a hot spare, the doer/checker's fail-safe
-mode, a dropped actor. Actors that lose nothing stay in their nominal mode.
+mode, a dropped actor. An actor that recovers is in its nominal mode in both
+scenarios; its moved nodes carry the migration delay in the takeover
+([Recovery bindings](#recovery-bindings)). Actors that lose nothing stay in
+their nominal mode.
 Actors that lose roles on the same unit share one takeover iteration.
 
 The number of health scenarios is therefore at most 1 + 2 × (fault units the
@@ -136,7 +145,8 @@ the count is 1 + 2k at every granularity of fault unit.
 Each scenario records the **service** of every application that runs. It is
 `nominal` if no actor of the application is affected; otherwise it is the
 worst outcome of the reactions of its affected actors (`operational` <
-`degraded` < `fail_safe`), and a dropped actor counts as `degraded`. In the
+`degraded` < `fail_safe`), a dropped actor counts as `degraded`, and an actor
+that recovers as `operational`. In the
 takeover scenario it is `takeover`. An application that has stopped is
 absent. The period bound of every mode follows from the service
 ([Per-mode timing](#per-mode-timing)).
@@ -217,9 +227,12 @@ coincide. `core` suits platforms whose cores fail independently within a card.
 one-core model.
 
 The units are those the binding uses, in index order (node units in the
-order of the applications and of their graphs). A unit with nothing bound to
-it changes nothing. Node unit names that would collide, or that are not
-identifiers, are an input error that asks for a rename.
+order of the applications and of their graphs). A card or core that holds
+nodes only after a recovery is a unit too
+([Recovery bindings](#recovery-bindings)): it can fail before it is needed. A
+unit with nothing bound to it changes nothing. Node unit names that would
+collide, or that are not identifiers, are an input error that asks for a
+rename.
 
 Not taken: units chosen per actor, and combinations of units (common-cause
 faults). Both depart from the single-fault hypothesis, which the research
@@ -243,6 +256,9 @@ doer/checker's checker.
   channels are removed (their tokens parked), and their consumers run on a
   default value. The application continues with service `degraded`. An
   application left with no node that fires counts as stopped.
+- `recover`: the lost nodes of the actor continue on surviving cores after a
+  one-time migration ([Recovery bindings](#recovery-bindings)). The
+  application continues with service `operational`.
 
 A unit whose loss stops every application has no health scenario: the
 system is then in its safe state, which has no timing requirement.
@@ -347,24 +363,113 @@ over all allowed scenario sequences.
 
 ### Bindings per scenario
 
-*Partly implemented; the design holds a binding per health scenario
-([Design](#design)).* Application scenarios (input-dependent behaviour) may
+*Implemented* (the design holds a binding per health scenario,
+[Design](#design)). Application scenarios (input-dependent behaviour) may
 change every iteration, so moving actors between cores when they change is
 unrealistic: all application scenarios share one binding. Health scenarios
 change rarely and persist, so each failure scenario may have its own recovery
 binding, with a one-time migration delay.
 
-Recovery bindings are not implemented yet. A node keeps its core slot in
-every health scenario that binds it, and a design in which a node moves
-raises `DesignMismatch` (`health_model`). The static orders of the health
-scenarios can be derived from one base order per slot: `scenario_orders`
-restricts it to the copies that fire in each scenario. The restriction keeps
+A node keeps its core slot in every health scenario that binds it, unless it
+recovers from the loss of that slot ([below](#recovery-bindings)). A design in
+which another node moves raises `DesignMismatch` (`health_model`). The static
+orders of the health scenarios can be derived from one base order per slot, or
+from one sequence of all nodes: `scenario_orders` restricts it to the copies
+that fire in each scenario. The restriction keeps
 the base order's freedom from deadlock, because a scenario keeps a subset of
 the nodes and of the edges between them, in the same relative order. With
 application scenarios this needs a base order that respects the dependencies
 of all their graphs, which may not exist; the decoder uses a base order per
 combination of them
 ([Static orders per combination](#static-orders-per-combination)).
+
+### Recovery bindings
+
+*Implemented* (`patterns/modes.py`, `decode/decoder.py`). An actor with the
+loss reaction `recover` ([Loss reactions](#loss-reactions)) survives the loss
+of a fault unit without a redundant channel: its lost nodes continue on
+surviving cores. This is what a standby is compared with. A recovery needs no
+second channel in nominal operation, but it needs time for the migration and
+capacity on the cores that take the nodes over.
+
+- **When it applies.** At the place of `fail_safe` and `drop`: when no
+  reaction of the actor's pattern matches the roles that the unit takes. A
+  matching reaction takes precedence, so a duplex still switches to its
+  spare. An actor with `fail_safe` on the same unit stops the application, and
+  then nothing of it moves.
+- **Which nodes move.** The firing copies of the actor that are on the lost
+  unit and fire in the nominal mode of its pattern. The actor then continues
+  in that mode, so its service is `operational`. A cold spare that is lost
+  does not move, because it has no task in the nominal mode and the
+  hypothesis has no second fault that would call it.
+- **Nodes on healthy cores never move.** The nodes that a fault does not touch
+  keep running without interruption, and only the lost ones pay a delay. One
+  recovery slot per node is then enough for all units, because a node is on
+  one unit only. The price is that the load cannot be rebalanced after a
+  fault: a core that takes nodes over keeps its own.
+- **Scenarios.** `takeover_<unit>`, one iteration in which every moved node
+  carries its migration delay, then `post_<unit>`. Both, and all application
+  scenarios, share one binding. The output of the iteration of the fault
+  counts as lost.
+- **Static orders.** The orders of a scenario are taken from one sequence of
+  all nodes that respects every dependency, split by the scenario's binding.
+  They cannot deadlock, because all of them follow that sequence. Orders per
+  slot would not do: they do not say where a moved node comes among the nodes
+  of its new slot.
+- **Placement relations hold after the move**, between a moved node and
+  every partner that survives or has moved, firing or not. The pattern
+  continues in its nominal mode and claims the same protection as before, so
+  its channels must still be apart.
+- **Cards that hold only recovered nodes** are bought, and they can fail
+  before they are needed. They are fault units with *guests* and no members
+  (`FaultUnit.guests`). Their loss changes no mode, but it takes the recovery
+  away, which the [risk figure](#risk-figure) counts.
+- **Fault unit.** `fcr` or `core`. With `node` the fault is in the software
+  and would move with it, so `recover` is an input error there.
+- **Hypothesis.** Single fault only. Under `unrestricted` a node could move
+  back without a delay, so a composition with moves refuses it.
+
+Assumptions: the state of a node comes from a checkpoint that survives the
+fault (on another card or in shared memory); writing the checkpoints costs no
+time in nominal operation; the program of the node is present on its recovery
+core.
+
+### Migration delay
+
+*Implemented* (`RecoverySpec` of the safety specification,
+[inputs.md](inputs.md#recovery)). A moved node takes
+
+    execution time on the new core + restart + ⌈transfer × state size⌉
+
+in the takeover iteration, and its execution time alone afterwards. `restart`
+is the time to start a task from a checkpoint, and `transfer` the time to
+fetch one unit of state. The state size is that of the application graph, the
+largest over the scenario graphs that hold the node.
+
+- **Why these two parts.** The state size is already an input, and it is what
+  distinguishes the nodes: a small stateless actor moves fast, a large one
+  slowly. One constant per problem would hide this. A model of the bus would be
+  more precise, but communication is ideal everywhere else in the model
+  ([Known limitations](#known-limitations)).
+- **Charged to the node, on its new core.** The core fetches the state itself.
+  Several nodes that move to one core pay one after the other, and nodes that
+  move to different cores pay in parallel. The delay does not depend on the
+  core's mode.
+- **No default.** A problem in which an actor recovers must state both values.
+  A silent zero would make a recovery look like a hot standby for free.
+- **Exact rounding.** `transfer` is read as an exact fraction of its decimal
+  text, and the product is rounded up. Execution times stay integers, and the
+  tool and the checker cannot differ by a rounding of binary fractions (0.1 ×
+  10 is 1, not 2).
+- **Graphs without state sizes** have a state of 0, and their nodes pay the
+  restart alone. Of the graphs in `data/`, those from SafeDSE and that of
+  `data/recovery` state sizes.
+
+The takeover latency follows from the scenarios, with no rule of its own
+([Takeover latency](#takeover-latency)). In `data/recovery` with `Src` and `K`
+on card 0 and `P` on card 1 (times 1, 1 and 10, delay 13 for `P`), the period
+is 12, the takeover iteration on card 0 takes 1 + 23 + 1 = 25, and the latency
+is 12 + 25 = 37.
 
 ### Hand-built examples
 
@@ -729,8 +834,9 @@ instants, can likewise make the observed interval longer than the figure.
   result). Otherwise it is *lost* (`lost`: the nominal graph whose output does
   not count). An application loses it when any of its affected actors does;
   a loss without a matching reaction (`drop`, or a pattern without one)
-  loses it. Hot standby keeps the output; warm and cold standby, the
-  doer/checker and dropped actors lose it (`HealthScenario.lost`).
+  loses it, except that a recovery which moves no node (only a cold spare was
+  lost) keeps it. Hot standby keeps the output; warm and cold standby, the
+  doer/checker, dropped actors and recoveries lose it (`HealthScenario.lost`).
 - **Cut.** The sequence ends after the first post-fault iteration with `end`,
   the nominal graph with zero execution times and no output, which repeats
   for ever and adds nothing (one `end` serves the sequences of all units:
@@ -1096,11 +1202,11 @@ stands; none needed a change to it.
   low-criticality actor cannot be a pattern: a reaction switches only the
   roles of its own pattern, and the actor to shed is another one. Shedding an
   actor is the `drop` loss reaction ([Loss reactions](#loss-reactions)), and
-  it frees capacity for another actor only once recovery bindings can move
-  work onto the freed core. The degraded mode of the library is therefore a
-  fallback channel with a reduced function (Armoush's Safety Executive with
-  its fail-safe processing channel; the Degradation tactic of Preschern et
-  al.). Its outcome is `degraded`, so `degraded_period` bounds it.
+  the capacity it frees helps only nodes that recover onto the freed core
+  ([Recovery bindings](#recovery-bindings)). The degraded mode of the library
+  is therefore a fallback channel with a reduced function (Armoush's Safety
+  Executive with its fail-safe processing channel; the Degradation tactic of
+  Preschern et al.). Its outcome is `degraded`, so `degraded_period` bounds it.
 - **Recovery block under a permanent fault.** The composition has absorbing
   post-fault modes only. The recovery block is modelled as the permanent loss
   of the primary version (fault unit `node`, fault model `systematic_sw`): one
@@ -1254,8 +1360,9 @@ makes and the checker re-validates, and nothing else:
 | `problem` | the name of the problem the design was made for (optional) |
 
 Bindings and static orders belong to health scenarios, because a failure
-scenario may have a binding of its own
-([Bindings per scenario](#bindings-per-scenario)). All application scenarios
+scenario may have a binding of its own: the slot of a node differs between the
+scenarios of a lost unit and the others exactly when the node
+[recovers](#recovery-bindings). The file needs no field for it. All application scenarios
 share the binding of their health scenario, but each may have static orders of
 its own ([Static orders per combination](#static-orders-per-combination)).
 Core mode, provisioned SIL and partitioning are per design, not per
@@ -1456,10 +1563,10 @@ from [Analysis of a design](#analysis-of-a-design).
 *Implemented* (`evaluate/analysis.py`, `safesadf analyse`;
 [usage.md](usage.md#analysing-a-design)). `analyse(problem, design)` gives
 everything known about one design: the timing above, the takeover latency,
-the cost terms, the memory per slot and the risk figure. A design keeps
-every node on one slot in all its scenarios, so the costs and the memory
-are those of the nodes it binds, [idle](#idle-nodes) ones included, priced
-as in the static case:
+the cost terms, the memory per slot and the risk figure. The costs and the
+memory are those of the nodes it binds, [idle](#idle-nodes) ones included,
+priced as in the static case; nodes with a recovery slot are treated
+[below](#costs-and-memory-of-a-recovery):
 
 - A node's development cost takes the largest baseline over the graphs that
   hold it, and a slot's memory the largest state size of each node, because
@@ -1475,6 +1582,28 @@ static keys, and `risk` when the risk figure was computed
 ([inputs.md](inputs.md#evaluation-file)); its `period` is the group's
 guaranteed period. The checker recomputes all of them
 ([Independent checker](#independent-checker)).
+
+### Costs and memory of a recovery
+
+*Implemented* (`evaluate/analysis.py`, `evaluate/cost.py`). A node that
+recovers has two slots, one before and one after the fault:
+
+- **Hardware.** Both cores are bought, also one that is used only after a
+  loss. Otherwise a design could rely on a card that it does not pay for.
+- **Memory.** The node's state is reserved on both cores. The recovery core
+  must have room when the fault comes, and the reservation is static, as
+  everything else in the design.
+- **SIL.** Each core is provisioned for its own nodes and for the nodes that
+  recover on it. Rule 2 holds after a fault as well.
+- **Development.** The node is one piece of software, developed once, to the
+  higher of the two SILs that its cores implement it at.
+
+The decoder chooses promotion or partitioning per core
+([Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)). For a
+node on two cores the two choices interact: partitioning one core saves
+nothing if the other one promotes the node anyway. The decoder does not look
+for the best combination, so its choice can cost more than necessary. The price
+it reports is right for the choice it made, and the checker verifies it.
 
 ### Risk figure
 
@@ -1523,11 +1652,13 @@ dangerous failure.
     mode that comes too late (IEC 61508-6, B.3.1: the safe state must be
     reached within the process safety time). Otherwise the chain goes to
     `safe` if the application stops or switches to its fail-safe mode, and
-    to `post_<u>` if it has a node on u. Otherwise nothing changes.
+    to `post_<u>` if it has a node on u, or one that would recover on u.
+    Otherwise nothing changes.
   - *Undetected* (rate (1 − c)·λ_u), when u holds a node of the
-    application. If such a node fires in nominal operation and drives the
-    output, the chain goes to `unsafe`, because the wrong result reaches the
-    output. Otherwise it goes to `latent_<u>`.
+    application or would take one over in a recovery. If a node on u fires in
+    nominal operation and drives the output, the chain goes to `unsafe`,
+    because the wrong result reaches the output. Otherwise it goes to
+    `latent_<u>`.
 - **Driving the output.** A node drives the output if it is an actor
   without a pattern, the role that produces its pattern's output
   (`output_from`: a detector, a voter or the owner), or the owner of a
@@ -1539,7 +1670,8 @@ dangerous failure.
   the records already state, so the catalogue needs no new field.
 - **Second failure.** From `post_<u>` and `latent_<u>`, a failure of any
   other unit that holds a node firing in that state goes to `safe` when it
-  is detected and to `unsafe` when it is not. Under the single-fault
+  is detected and to `unsafe` when it is not. After a recovery, the nodes are
+  where the recovery put them. Under the single-fault
   hypothesis no reaction covers a second loss. This is also the convention
   of IEC's formulas: only an undetected failure of the remaining channel is
   dangerous (B.3.3.2.2). It is optimistic where the reaction would switch
@@ -1727,6 +1859,7 @@ crossover inherited.
 | `binding` | one per node of the unfolded superposed graph: every firing copy of every actor and every component slot, active or not | the node's core slot, from the candidates the decoder offers when it places the node ([Placement](#placement)) |
 | `priority` | one per node, in the same order | the rank of the node in list scheduling: the lower key goes first |
 | `mode` | one per core slot whose type has more than one operating mode | the mode of that slot |
+| `recovery` | one per node, in the same order, whose actor has the loss reaction `recover`; none with the [fixed rule](#fixed-recovery-rule) | the core slot on which the node continues after the loss of its own ([Recovery genes](#recovery-genes)) |
 
 - **Random keys.** Every gene is a real number in [0, 1]. A gene `k` that
   picks from a list of `n` entries takes entry `⌊k·n⌋`, and the last one for
@@ -1859,6 +1992,64 @@ inside a group are the only ones, so with promotion allowed the lookahead
 guarantees that every node has a candidate whenever the pattern can be
 placed at all with the decoded modes.
 
+### Recovery genes
+
+*Implemented* (`Decoder._recover`). After the placement, the decoder goes
+through the fault units of the binding in index order. For each unit it places
+the nodes that the loss moves ([Recovery bindings](#recovery-bindings)), group
+by group in layout order, by the rules of the [placement](#placement) with two
+changes: the slots of the lost unit are closed, and the nodes that were on them
+are gone. The candidates, the lookahead within a group and the relaxation are
+the same code. A recovery slot may be on a core that nothing else uses, which
+is then bought.
+
+- **One gene per node, not per unit and node.** A node is on one unit, so only
+  one loss moves it, and one gene serves whatever unit that is. A block per
+  fault unit would hold units × nodes genes, of which each genome reads one
+  per node.
+- **Forbidden promotion.** A core is provisioned once, for its own nodes and
+  the guests of every loss. The rule that a core holds nodes of one SIL
+  therefore counts the guests of the units handled before. The units are
+  handled one after the other without looking ahead, so guests of one loss can
+  take the only core that a node needs after a later loss, as nodes of other
+  actors can at home. On RASTA with promotion forbidden and no partitioning,
+  this or a home placement without a core to spare left 6 of 10,003 random
+  genomes infeasible with recovery genes and 19 with the fixed rule. The
+  decoder reports each of them.
+- **No candidate.** The node is bound anyway and the broken rule is reported,
+  as at home, with the subject `<node> on loss of <unit>`
+  ([Violations of the decoder](#violations-of-the-decoder)). The decoder does
+  not fall back to a stop of the application: the specification asks for a
+  recovery, and a design without one does not meet it.
+- **Patterns that use every card.** A pattern that spreads its channels over
+  all cards that can carry them has no card left for a lost channel.
+  SafeDSE's records state no reactions, so each lost channel must move. On
+  RASTA with these patterns and three cards for SIL 3 nodes, 5,274 of 10,003
+  random genomes had such a violation, the same number with genes and with the
+  fixed rule. In a sample of 600, every broken relation came from
+  `dual_two_of_two` or `mixed_sil_doer_checker`, and brute force on 40 of the
+  designs found no placement that the decoder had missed. The home placement
+  does not look ahead to the recoveries; the search ranks such designs by
+  their violation.
+- **Actors that cannot recover.** If all cores that can host a node of a
+  recovering actor are on one unit, no genome can place it after the loss of
+  that unit. This is an input error that names the actor and the pattern.
+
+### Fixed recovery rule
+
+*Implemented* (`Decoder(problem, recovery="rule")`, `--recovery rule`). The
+alternative without genes: of the candidates of a lost node, take a core that
+is already in use before one that would have to be bought, then the one with
+the least load after the fault, then the lowest slot. The load is the sum of
+the execution times of the nodes that fire on the core after the fault,
+counting those moved before.
+
+The rule makes the genome shorter and never spends money on a core while one
+in use can take the node. It cannot buy a card to shorten a takeover, and it
+does not consider the orders. Whether evolved recovery slots are worth their
+genes is a question for experiments; both ways use the same candidates, so a
+comparison isolates the choice.
+
 ### Interchangeable core slots
 
 The cores of one type on identical cards (the six `cortexR` cores of three
@@ -1897,7 +2088,9 @@ broken), `promotion` and `wcet` (amount 1). A design with violations is
 infeasible: the search ranks it by its violations and does not evaluate it,
 since the evaluator rejects a binding without WCET entry or a forbidden
 promotion. Random genomes on the problems in `data/` gave no violation; the
-tests produce each kind on small problems built for the purpose.
+tests produce each kind on small problems built for the purpose. With
+recoveries, violations are common for some patterns
+([Recovery genes](#recovery-genes)).
 
 ### Provisioning, platform and static orders
 
@@ -1959,6 +2152,13 @@ check that each core takes the cheaper of promotion and partitioning.
 bindings and orders with the checker's structure of the active graphs. The
 `mp3decoder` problem is generated from SDF3's file when the test runs: times per
 scenario from the file, and an illustrative platform and SILs.
+
+`tests/test_recovery.py` does it for recoveries, with genes and with the fixed
+rule, on seven problems: the chain of `data/recovery`, the same chain with a
+standby pattern, the case study, RASTA with patterns without modes and with
+forbidden promotion, and a multi-rate JPEG encoder with cards and with cores as
+fault units. It recomputes the recovery slots from the genome with code of its
+own.
 
 ---
 
@@ -2041,8 +2241,8 @@ one entry per kind of violation (`CONSTRAINTS`), feasible when all are 0:
 ### Operators
 
 The genome is a vector of random keys in [0, 1], but its genes are not real
-parameters: pattern, binding and mode genes pick an entry from a list, and
-only the order of the priority genes matters. pymoo's default operators for
+parameters: pattern, binding, mode and recovery genes pick an entry from a
+list, and only the order of the priority genes matters. pymoo's default operators for
 real vectors (simulated binary crossover, polynomial mutation) move keys by
 small steps, which mostly changes nothing or jumps to an arbitrary entry.
 The operators work per block instead:
@@ -2050,20 +2250,21 @@ The operators work per block instead:
 - **Crossover** (`BlockCrossover`, probability 0.9): uniform crossover over
   *units*, each taken from one parent with probability one half, the two
   offspring complementary. A unit is an actor's pattern gene together with
-  the binding genes of all its nodes (its firing copies and component
-  slots), or a single priority gene, or a single mode gene. The binding gene
+  the binding and recovery genes of all its nodes (its firing copies and
+  component slots), or a single priority gene, or a single mode gene. The binding gene
   of a component picks from candidates that depend on the pattern and on its
   group placed before it ([Placement](#placement)); taken without the rest of
   its actor it would pick from a different list.
 - **Mutation** (`BlockMutation`): each gene is mutated with probability
   `rate / length of its block`, so that a block's expected number of mutated
   genes is its rate (default 1 for each block), independent of the problem's
-  size. A pattern, binding or mode gene gets a new key drawn uniformly; a
+  size. A pattern, binding, mode or recovery gene gets a new key drawn uniformly; a
   priority key moves by a normal step (standard deviation 0.1, clipped to
   [0, 1]), which changes the order with its neighbours.
 - **Join.** A mutated binding gene copies, with probability 0.5, the key of
-  another binding gene of the same genome instead of drawing a new key. Nodes
-  with the same candidate list (the same SIL ceiling, WCET entries and no
+  another binding gene of the same genome instead of drawing a new key; a
+  recovery gene likewise copies another recovery gene. Nodes with the same
+  candidate list (the same SIL ceiling, WCET entries and no
   relation between them) and the same key go to the same core, so a join
   moves a node onto a core that another node already uses. Sharing cores is
   how designs get cheaper, and it often needs two nodes moved together: a
@@ -2232,6 +2433,9 @@ non-dominated ones, or all of them, as design files and a table
   genes, its lookahead or its list scheduling. A test confirms that it lists
   the decoder's range: 20,000 random genomes reach each of the 1200 designs
   of the tiny problem and no other design.
+- **No recoveries.** With the loss reaction `recover`, every binding would have
+  to be combined with every recovery binding; the enumeration refuses such a
+  problem.
 - **SDF applications only.** With scenarios of an application, the static
   orders would have to be enumerated per combination of scenarios, which
   multiplies the designs; such problems are an input error.
@@ -2326,7 +2530,8 @@ loads none.
   | `cost` | the design | the cost terms; equal to the reported ones |
 
 - **Designs with health scenarios.** A problem is *modal* when a catalogue
-  template states modes or an application has scenarios of its own. The
+  template states modes, an application has scenarios of its own, or an actor
+  recovers. The
   checker then composes the health scenarios itself, from the rules of
   [Health scenarios](#health-scenarios-and-the-fault-hypothesis),
   [Fault units](#fault-units), [Loss reactions](#loss-reactions) and
@@ -2343,6 +2548,10 @@ loads none.
     any state of which may start
     ([Exact reference analysis](#exact-reference-analysis)), not the largest
     result of models that start in one state each;
+  - which nodes must move after a loss follows from the composition, and
+    where they went is read from the orders of the design; the checker does
+    not know how the decoder chose the slots
+    ([Recovery bindings](#recovery-bindings));
   - tokens are named after their channel (application channels by name,
     pattern edges by actor and roles), so they persist across application
     scenarios as the documented rule says.
@@ -2353,11 +2562,12 @@ loads none.
   |---|---|---|
   | `design` | the design | as above, with any number of scenarios |
   | `pattern` | each actor | as above; the variant is one of the template's |
-  | `scenarios` | the design | it names exactly the composed scenarios; every node keeps one slot in all of them |
+  | `scenarios` | the design | it names exactly the composed scenarios; every node keeps one slot in all of them, unless it recovers |
+  | `recovery` | each fault unit whose loss moves nodes | exactly the lost nodes of recovering actors that fire in the nominal mode move, to a slot outside the unit, the same in all scenarios of the unit |
   | `idle` | each [idle node](#idle-nodes) | it is a node of the chosen patterns, fires in no composed scenario, and its core has a WCET entry for it |
   | `activation`, `order` | each scenario | as above, per scenario |
-  | `wcet` | each node and scenario | with the key of the node's role state in that scenario |
-  | `placement`, `sil`, `isolation`, `memory`, `cost` | as above | over every node bound in some scenario or listed as idle; a placement member bound in no scenario is recorded as such |
+  | `wcet` | each node and scenario | with the key of the node's role state in that scenario; plus the migration delay of a moved node in the takeover |
+  | `placement`, `sil`, `isolation`, `memory`, `cost` | as above | over every node bound in some scenario or listed as idle, on both slots of a node that recovers; the placement relations of the moved nodes also after each loss; a placement member bound in no scenario is recorded as such |
   | `period` | each group | the exact guaranteed period over every scenario sequence; the reported period agrees |
   | `mode_period` | each group and health mode | the exact period; the bound of every application's service holds; the reported value agrees |
   | `latency` | each application and fault unit | the exact takeover latency; the process safety time holds; the reported value agrees |
@@ -2556,9 +2766,14 @@ reason as above.
   persistent tokens than its throughput needs.
 - Scenario switches happen at iteration boundaries (delayed detection).
 - The detector and mode manager are trusted.
-- Health scenarios assume a single fault of one unit. A node keeps its core
-  slot in every health scenario (no recovery bindings yet)
+- Health scenarios assume a single fault of one unit
   ([Health scenarios](#health-scenarios-and-the-fault-hypothesis)).
+- A recovery moves the lost nodes only, so the load cannot be rebalanced. It
+  assumes a checkpoint that survives the fault and that costs nothing to
+  write ([Recovery bindings](#recovery-bindings)). The choice between promotion
+  and partitioning is not optimal for nodes with two cores
+  ([Costs and memory of a recovery](#costs-and-memory-of-a-recovery)), and the
+  exhaustive enumeration does not take problems with recoveries.
 - Applications with scenarios: all scenarios share one binding and one set of
   priority genes, and the exhaustive enumeration does not take them. The
   takeover latency is an upper bound when an application's state

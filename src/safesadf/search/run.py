@@ -22,6 +22,7 @@ from pymoo.algorithms.moo.nsga2 import NSGA2
 from pymoo.operators.sampling.rnd import FloatRandomSampling
 from pymoo.optimize import minimize
 
+from safesadf.decode.layout import RECOVERY_CHOICES
 from safesadf.design import Design
 from safesadf.evaluate.cost import Costs
 from safesadf.search.objectives import (CONSTRAINTS, DEFAULT_OBJECTIVES, Figures, Outcome,
@@ -45,7 +46,10 @@ class Settings:
     ``evaluations`` is the budget: genomes evaluated, a design evaluated
     before in the same run included. The run stops at the end of the first
     generation that reaches it. ``analysis_cache`` saves time and changes no
-    result (docs/design.md#cache-of-analysis-results).
+    result (docs/design.md#cache-of-analysis-results). ``recovery`` selects
+    how the slots of recovering nodes are found, by their genes or by a fixed
+    rule (docs/design.md#recovery-genes); it changes nothing when no actor
+    recovers.
     """
     evaluations: int = 10_000
     pop_size: int = 50
@@ -57,6 +61,7 @@ class Settings:
     sigma: float = 0.1
     join: float = 0.5
     analysis_cache: bool = True
+    recovery: str = "genes"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "objectives", metric_names(self.objectives))
@@ -69,6 +74,8 @@ class Settings:
             raise ValueError(f"workers must be at least 1, not {self.workers}")
         if not 0.0 <= self.crossover <= 1.0:
             raise ValueError(f"crossover probability {self.crossover} outside [0, 1]")
+        if self.recovery not in RECOVERY_CHOICES:
+            raise ValueError(f"recovery {self.recovery!r} is not one of {list(RECOVERY_CHOICES)}")
 
 
 @dataclass(frozen=True)
@@ -143,7 +150,8 @@ def run(problem: str | Path, settings: Settings = Settings(), out: str | Path | 
     s = settings
     started = datetime.now(UTC)
     t0 = time.perf_counter()
-    with SearchProblem(problem, s.objectives, backend, s.workers, s.analysis_cache) as sp:
+    with SearchProblem(problem, s.objectives, backend, s.workers, s.analysis_cache,
+                       s.recovery) as sp:
         minimize(sp, _algorithm(sp, s), ("n_eval", s.evaluations), seed=s.seed,
                  copy_algorithm=False, verbose=False)
         front = _front(sp)
