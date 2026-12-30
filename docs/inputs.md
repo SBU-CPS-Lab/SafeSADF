@@ -336,10 +336,37 @@ checked) and `design` (the path of the design file).
 | `best` | per objective, its least value on the front (`null` without a feasible design) |
 | `checked` | per reported design, the checker's verdict (`null` when not checked) |
 | `started`, `seconds` | UTC start time, wall time of the search (without the checks) |
+| `profile` | `decode_seconds`, `evaluation_seconds`, within the latter `analysis_seconds` (in the back end) and within that `tool_seconds` (in the SDF3 processes), summed over the processes; `analysis_calls` (questions put to the back end) and `analysis_cache_hits` (answered from memory) ([design.md](design.md#profile-of-a-run)) |
+| `check_seconds` | wall time of the independent checker on the reported designs (`null` with `--no-check`) |
 | `versions` | of `safesadf`, `pymoo` and `numpy` |
 
 `evaluations.csv` and `front.csv` depend only on the problem, the settings
 other than `workers` and `analysis_cache`, and the analysis back end.
+
+## Generated problems
+
+`tools/generate_graph.py` writes one problem per directory
+([usage.md](usage.md#generated-problems),
+[design.md](design.md#generated-graphs)):
+
+```
+generator.json          the parameters and the seed, what was copied, with SHA-256
+app.sdf.xml             the graph (app.fsmsadf.xml with application scenarios)
+WCETs.xml safety.xml desConst.xml
+platform.xml cost_model.xml patterns.yaml patterns_modes.yaml     (copies)
+static.yaml             problem file with SafeDSE's pattern catalogue
+modes.yaml              problem file with the library of patterns with modes
+```
+
+`generator.json`:
+
+| Key | Content |
+|---|---|
+| `format`, `version` | `"safesadf-generated-graph"` and `1` |
+| `name` | `gen<actors>_s<seed>`, with `_k<scenarios>`: the application's name |
+| `parameters` | every parameter of the generator, the seed included |
+| `channels`, `process_safety_time` | the number of channels and the bound that resulted (`null` without one) |
+| `copied_from` | per copied file, its source's name and SHA-256 |
 
 ## Exhaustive reference
 

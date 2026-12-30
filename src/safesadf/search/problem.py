@@ -2,23 +2,25 @@
 
 :class:`Worker` decodes one genome and evaluates the design it gives.
 :class:`SearchProblem` is the pymoo problem around it: it decodes every
-genome of a batch in the main process to find the designs evaluated before
-(a per-run cache keyed by the digest of the design), and evaluates the new
-ones in a pool of worker processes, each with its own decoder and analysis
-back end (docs/design.md#evaluation-in-the-search).
+genome of a batch to find the designs evaluated before (a per-run cache keyed by
+the digest of the design), and evaluates the designs of the new ones, both in a
+pool of worker processes, each with its own decoder and analysis back end
+(docs/design.md#evaluation-in-the-search).
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 from pymoo.core.problem import Problem as PymooProblem
 
 from safesadf.decode.decoder import Decoded, Decoder
-from safesadf.design import Design
+from safesadf.design import Design, Violation
 from safesadf.evaluate.analysis import analyse
 from safesadf.evaluate.backend import AnalysisBackend
 from safesadf.evaluate.cache import CachingBackend
@@ -26,7 +28,9 @@ from safesadf.evaluate.evaluator import Evaluator
 from safesadf.evaluate.risk import risk_obstacle
 from safesadf.model.problem import Problem, load_problem
 from safesadf.search.objectives import (CONSTRAINTS, DEFAULT_OBJECTIVES, METRICS, Figures, Outcome,
-                                        check_metrics, constraint_vector, digest, metric_names)
+                                        check_metrics, constraint_vector, digest, metric_names,
+                                        text_digest)
+from safesadf.search.profile import Profile, TimedBackend
 
 __all__ = ["BackendFactory", "LogEntry", "SearchProblem", "Worker"]
 
@@ -34,6 +38,10 @@ __all__ = ["BackendFactory", "LogEntry", "SearchProblem", "Worker"]
 #: called once per process, so it must be picklable for a pool (a class or a
 #: module-level function). ``None`` selects the SDF3 tools.
 BackendFactory = Callable[[], AnalysisBackend]
+
+#: A decoded design as it goes from the process that decoded it to the one
+#: that evaluates it: its JSON text and the rules that the decoder broke.
+Parcel = tuple[str, tuple[Violation, ...]]
 
 
 class Worker:
@@ -55,20 +63,44 @@ class Worker:
         check_metrics(problem, self.objectives)
         self.decoder = Decoder(problem, **switches)
         self.kernel = Evaluator(None if backend is None else backend()).backend
-        self.backend = CachingBackend(self.kernel) if analysis_cache else self.kernel
+        self._meter = TimedBackend(self.kernel)
+        self.backend = CachingBackend(self._meter) if analysis_cache else self._meter
         self.evaluator = Evaluator(self.backend)
+        self._decode_seconds = self._evaluation_seconds = 0.0
+        self._hits = 0              # cache hits already reported by take_profile
         self._timed = any(problem.process_safety_time(a.name) is not None
                           for a in problem.applications)
         self._has_risk = risk_obstacle(problem) is None
 
+    def take_profile(self) -> Profile:
+        """Where the time went since the last call."""
+        hits = self.backend.hits if isinstance(self.backend, CachingBackend) else 0
+        meter = self._meter
+        spent = Profile(self._decode_seconds, self._evaluation_seconds, meter.seconds,
+                        meter.tool_seconds, meter.calls, hits - self._hits)
+        self._decode_seconds = self._evaluation_seconds = 0.0
+        meter.seconds = meter.tool_seconds = 0.0
+        meter.calls, self._hits = 0, hits
+        return spent
+
     def decode(self, genome: Sequence[float]) -> Decoded:
-        return self.decoder.decode(genome)
+        start = time.perf_counter()
+        decoded = self.decoder.decode(genome)
+        self._decode_seconds += time.perf_counter() - start
+        return decoded
 
     def evaluate(self, decoded: Decoded, full: bool = False) -> Figures:
         """The figures of a decoded design: those that the objectives and the
         constraints need, or, with ``full``, every figure that the problem
         defines (the takeover latencies without a process safety time, and
         the risk figure when it is no objective)."""
+        start = time.perf_counter()
+        try:
+            return self._figures(decoded, full)
+        finally:
+            self._evaluation_seconds += time.perf_counter() - start
+
+    def _figures(self, decoded: Decoded, full: bool) -> Figures:
         if not self.problem.modal:
             return self.evaluator.evaluate(self.problem, decoded.design,
                                            self.decoder.superposition)
@@ -117,26 +149,47 @@ def _rate(design: str) -> Outcome:
     return _worker.rate(Decoded(Design.from_json(design)))
 
 
-def _outcome(genome: list[float]) -> Outcome:
+def _packed(decoded: Decoded) -> tuple[str, Parcel]:
+    """The digest of a decoded design, and its parcel."""
+    text = decoded.design.to_json()
+    return text_digest(text), (text, decoded.violations)
+
+
+def _pack(genome: list[float]) -> tuple[str, Parcel]:
     assert _worker is not None, "worker process not initialised"
-    return _worker.outcome(genome)
+    return _packed(_worker.decode(genome))
 
 
-def _digest(genome: list[float]) -> str:
+def _evaluated(worker: Worker, job: tuple[list[float], Parcel | None]) -> Outcome:
+    """The outcome of a genome, from its parcel when it was decoded before."""
+    genome, parcel = job
+    if parcel is None:
+        return worker.outcome(genome)
+    text, violations = parcel
+    return worker.rate(Decoded(Design.from_json(text), violations))
+
+
+def _evaluate_job(job: tuple[list[float], Parcel | None]) -> Outcome:
     assert _worker is not None, "worker process not initialised"
-    return digest(_worker.decode(genome).design)
+    return _evaluated(_worker, job)
 
 
-def _repaired(worker: Worker, genome: list[float]) -> tuple[tuple[float, ...], str]:
-    """The repaired form of a genome and the digest of its design."""
+def _repaired(worker: Worker, genome: list[float]) -> tuple[tuple[float, ...], str, Parcel]:
+    """The repaired form of a genome, and the digest and parcel of its design."""
     decoded = worker.decode(genome)
     assert decoded.genome is not None, "only the constraint handling 'repair' returns genomes"
-    return decoded.genome, digest(decoded.design)
+    return (decoded.genome, *_packed(decoded))
 
 
-def _repair(genome: list[float]) -> tuple[tuple[float, ...], str]:
+def _repair(genome: list[float]) -> tuple[tuple[float, ...], str, Parcel]:
     assert _worker is not None, "worker process not initialised"
     return _repaired(_worker, genome)
+
+
+def _profiled(fn: Callable, argument):
+    """``fn(argument)`` and where the worker process spent its time on it."""
+    assert _worker is not None, "worker process not initialised"
+    return fn(argument), _worker.take_profile()
 
 
 @dataclass(frozen=True)
@@ -192,11 +245,19 @@ class SearchProblem(PymooProblem):
         self.log: list[LogEntry] = []
         self._digest: dict[bytes, str] = {}
         self._repair: dict[bytes, np.ndarray] = {}
+        self._parcel: dict[str, Parcel] = {}     # designs decoded and not yet evaluated
+        self._profile = Profile()
         self._batches = 0
 
     @property
     def problem(self) -> Problem:
         return self.worker.problem
+
+    @property
+    def profile(self) -> Profile:
+        """Where the time of all processes has gone so far."""
+        self._profile.add(self.worker.take_profile())
+        return replace(self._profile)
 
     # ---- digests ------------------------------------------------------------
     def digests(self, X: np.ndarray) -> list[str]:
@@ -207,10 +268,16 @@ class SearchProblem(PymooProblem):
         keys = [x.tobytes() for x in X]
         todo = {k: x for k, x in zip(keys, X) if k not in self._digest}
         genomes = [list(map(float, x)) for x in todo.values()]
-        for k, d in zip(todo, self._map(_digest, genomes, lambda g: digest(
-                self.worker.decode(g).design))):
+        packed = self._map(_pack, genomes, lambda g: _packed(self.worker.decode(g)))
+        for k, (d, parcel) in zip(todo, packed):
             self._digest[k] = d
+            self._keep(d, parcel)
         return [self._digest[k] for k in keys]
+
+    def _keep(self, design: str, parcel: Parcel) -> None:
+        """Keep a decoded design for its evaluation, unless it was evaluated."""
+        if design not in self.cache:
+            self._parcel.setdefault(design, parcel)
 
     def repaired(self, X: np.ndarray) -> np.ndarray:
         """The repaired forms of the genomes (rows of ``X``), with the
@@ -221,17 +288,22 @@ class SearchProblem(PymooProblem):
         todo = {k: x for k, x in zip(keys, X) if k not in self._repair}
         genomes = [list(map(float, x)) for x in todo.values()]
         found = self._map(_repair, genomes, lambda g: _repaired(self.worker, g))
-        for k, (genome, d) in zip(todo, found):
+        for k, (genome, d, parcel) in zip(todo, found):
             new = np.array(genome, dtype=float)
             self._repair[k] = self._repair[new.tobytes()] = new
             self._digest[new.tobytes()] = d
+            self._keep(d, parcel)
         return np.array([self._repair[k] for k in keys])
 
-    def _map(self, fn, genomes: list[list[float]], local) -> list:
-        if self._pool is None or len(genomes) < 2:
-            return [local(g) for g in genomes]
-        chunk = max(1, len(genomes) // (4 * self.workers))
-        return list(self._pool.map(fn, genomes, chunksize=chunk))
+    def _map(self, fn, items: list, local) -> list:
+        if self._pool is None or len(items) < 2:
+            return [local(x) for x in items]
+        chunk = max(1, len(items) // (4 * self.workers))
+        results = []
+        for result, spent in self._pool.map(partial(_profiled, fn), items, chunksize=chunk):
+            self._profile.add(spent)
+            results.append(result)
+        return results
 
     # ---- evaluation -------------------------------------------------------
     def _evaluate(self, X, out, *args, **kwargs):
@@ -241,13 +313,15 @@ class SearchProblem(PymooProblem):
             if d not in self.cache and d not in new:
                 new[d] = x
         genomes = [list(map(float, x)) for x in new.values()]
-        results = self._map(_outcome, genomes, self.worker.outcome)
+        jobs = [(g, self._parcel.get(d)) for d, g in zip(new, genomes)]
+        results = self._map(_evaluate_job, jobs, partial(_evaluated, self.worker))
         for d, g, o in zip(new, genomes, results):
             if o.digest != d:
-                raise AssertionError("a worker decoded a genome to a different design than "
-                                     "the main process")
+                raise AssertionError("the design evaluated for a genome is not the one it was "
+                                     "decoded to before")
             self.cache[d] = o
             self.genome[d] = tuple(g)
+        self._parcel.clear()
         seen: set[str] = set()
         for d in digests:
             self.log.append(LogEntry(len(self.log) + 1, self._batches, d,

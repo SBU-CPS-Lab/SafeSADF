@@ -77,6 +77,8 @@ here but not written.
 | `search/algorithms.py` | NSGA-II, NSGA-III and SMS-EMOA with the shared operators | done |
 | `search/indicators.py` | hypervolume and IGD+ against a reference front; the front of a run at a budget | done |
 | `search/run.py` | seeded runs and their switches: reported front, re-evaluation and checker of every reported design, result files | done |
+| `search/profile.py` | time spent decoding, evaluating and in the analysis back end, per process and summed | done |
+| `tools/generate_graph.py` | random SDF and FSM-SADF graphs from a seed, each with its WCET table, safety specification, constraints and problem files | done |
 | `check/maxplus.py` | exact max-plus analysis in rationals: scenario matrices, guaranteed period and throughput, period of a region, per-scenario period, deadlock, latency of a scenario sequence against a reference period; plain-data input | done |
 | `check/inputs.py`, `check/files.py` | the checker's own readers of the problem file and every input format (templates with modes, fault units, loss reactions, per-mode bounds, FSM-SADF applications), of the design file and of the evaluation file | done |
 | `check/structure.py` | the checker's own admissibility, slot layout, direct application of the chosen patterns, repetition vector and unfolding | done |
@@ -377,6 +379,13 @@ constraint_vector(problem, decoder_violations, evaluation) -> tuple[float, ...]
 BlockCrossover(layout, prob, swap=0.5), BlockMutation(layout, rates, sigma, join),
 DesignDuplicates(keys), GenomeRepair(repaired), crossover_units(layout),
 non_dominated(points) -> [index]
+# search/profile.py (docs/design.md#profile-of-a-run)
+Profile(decode_seconds, evaluation_seconds, analysis_seconds, tool_seconds, analysis_calls,
+        analysis_cache_hits).add(other)                  # SearchProblem.profile, RunResult.profile
+TimedBackend(backend).seconds, .tool_seconds, .calls     # an AnalysisBackend; Sdf3Backend.tool_seconds
+Worker.take_profile() -> Profile                         # since the last call
+# tools/generate_graph.py (docs/design.md#generated-graphs)
+generate(Parameters(actors, seed, ...), out, platform=None) -> Path
 # search/algorithms.py, search/indicators.py (docs/design.md#algorithms, #quality-indicators)
 build_algorithm(name, n_obj, pop_size, **operators), ALGORITHMS: {name: shown name}
 read_front(run_dir, evaluations=None) -> (objective names, points), reference_front(fronts)
@@ -435,7 +444,7 @@ data/           input files for tests and examples (SafeDSE's inputs, problem fi
                 doer/checker; library/: the reference chain of the pattern library)
 examples/       hand-built models: duplex standby and doer/checker on two cores
 tests/          pytest suite; tests marked sdf3 call the SDF3 tools
-tools/          build_sdf3.sh
+tools/          build_sdf3.sh, generate_graph.py
 docs/           this documentation
 third_party/    SDF3 sources and build (created by tools/build_sdf3.sh, not tracked)
 ```

@@ -31,6 +31,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -125,6 +126,8 @@ class Sdf3Backend:
 
     ``timeout`` is the limit per tool call in seconds. With ``keep_dir`` set,
     every generated model is also written there, for inspection.
+    ``tool_seconds`` adds up the time spent in the tool's processes, without
+    the writing of the model files.
     """
 
     rel_tol = 1e-5
@@ -134,6 +137,7 @@ class Sdf3Backend:
         self.bin_dir = find_bin_dir(bin_dir)
         self.timeout = timeout
         self.keep_dir = Path(keep_dir) if keep_dir is not None else None
+        self.tool_seconds = 0.0
 
     def throughput(self, model: FsmSadf) -> float:
         return parse_throughput(self._run(model, "throughput-mpautomaton"))
@@ -167,12 +171,15 @@ class Sdf3Backend:
             path.write_text(xml)
             cmd = [str(self.bin_dir / TOOL), "--graph", str(path), "--algo", algo,
                    *(extra or [])]
+            start = time.perf_counter()
             try:
                 done = subprocess.run(cmd, capture_output=True, text=True,
                                       timeout=self.timeout, cwd=tmp)
             except subprocess.TimeoutExpired:
                 raise AnalysisTimeout(f"{TOOL} --algo {algo} on {model.name!r} did not "
                                       f"finish within {self.timeout} s") from None
+            finally:
+                self.tool_seconds += time.perf_counter() - start
         output = done.stdout + done.stderr
         if done.returncode != 0 and not any(a in output for a in accept):
             raise AnalysisError(f"{TOOL} --algo {algo} on {model.name!r} exited with "

@@ -11,7 +11,7 @@ substituting a scaled value is how unpublishable numbers happen
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -27,12 +27,15 @@ class WcetTable:
     ``processor`` or ``mode`` that the file leaves out is ``"default"``."""
     entries: Mapping[tuple[str, str, str], int]
     path: str = "<memory>"
+    _task_types: frozenset[str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "entries", MappingProxyType(dict(self.entries)))
+        # every lookup of an actor's key asks for them: collected once, not per call
+        object.__setattr__(self, "_task_types", frozenset(k[0] for k in self.entries))
 
     def task_types(self) -> frozenset[str]:
-        return frozenset(k[0] for k in self.entries)
+        return self._task_types
 
     def get(self, task_type: str, processor: str, mode: str) -> int | None:
         """The time for this core type and mode, else for the core type

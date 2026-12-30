@@ -32,6 +32,7 @@ from safesadf.search.objectives import (CONSTRAINTS, DEFAULT_OBJECTIVES, Figures
 from safesadf.search.operators import (DEFAULT_MUTATION, BlockCrossover, BlockMutation,
                                        DesignDuplicates, GenomeRepair)
 from safesadf.search.problem import BackendFactory, SearchProblem
+from safesadf.search.profile import Profile
 
 __all__ = ["FrontMember", "RunResult", "Settings", "non_dominated", "run"]
 
@@ -122,6 +123,8 @@ class RunResult:
     feasible: int             # distinct feasible designs
     seconds: float
     out: Path | None
+    profile: Profile = field(default_factory=Profile)   # of the same span as ``seconds``
+    check_seconds: float | None = None                  # in the checker, after the search
 
     def best(self, objective: str) -> float:
         """The least value of ``objective`` on the front (``inf`` if empty)."""
@@ -182,7 +185,7 @@ def run(problem: str | Path, settings: Settings = Settings(), out: str | Path | 
         result = RunResult(settings=s, problem=sp.problem.name, front=front,
                            evaluations=len(sp.log), analysed=len(sp.cache),
                            feasible=sum(o.feasible for o in sp.cache.values()),
-                           seconds=seconds, out=out_dir)
+                           seconds=seconds, out=out_dir, profile=sp.profile)
         if check or out_dir is not None:
             result = _report(result, sp, Path(problem), out_dir, check, started, backend)
     return result
@@ -213,7 +216,9 @@ def _report(result: RunResult, sp: SearchProblem, problem_path: Path, out_dir: P
 
     from safesadf.check.checker import Checker
 
+    start = time.perf_counter()
     checker = Checker(problem_path) if check else None
+    checking = time.perf_counter() - start
     with tempfile.TemporaryDirectory(prefix="safesadf-front-") as tmp:
         where = out_dir / "front" if out_dir is not None else Path(tmp)
         where.mkdir(exist_ok=True)
@@ -225,12 +230,15 @@ def _report(result: RunResult, sp: SearchProblem, problem_path: Path, out_dir: P
             m.figures.save(figures_file)
             ok = None
             if checker is not None:
+                start = time.perf_counter()
                 report = checker.check(design_file, figures_file)
+                checking += time.perf_counter() - start
                 report.save(where / f"{m.rank}.check.json")
                 ok = report.ok
             members.append(FrontMember(m.rank, m.digest, m.evaluation, m.objectives, m.design,
                                        m.figures, ok))
-    result = replace(result, front=tuple(members))
+    result = replace(result, front=tuple(members),
+                     check_seconds=None if checker is None else checking)
     if out_dir is not None:
         _write_evaluations(out_dir / "evaluations.csv", sp)
         _write_front(out_dir / "front.csv", result)
@@ -304,6 +312,8 @@ def _write_run(path: Path, result: RunResult, problem_path: Path, started: datet
         "checked": [m.check_ok for m in result.front],
         "started": started.isoformat(timespec="seconds"),
         "seconds": round(result.seconds, 3),
+        "profile": {k: round(v, 3) for k, v in asdict(result.profile).items()},
+        "check_seconds": None if result.check_seconds is None else round(result.check_seconds, 3),
         "versions": {p: _version(p) for p in ("safesadf", "pymoo", "numpy")},
     }
     path.write_text(json.dumps(doc, indent=2) + "\n")

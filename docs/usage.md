@@ -61,6 +61,7 @@ SAFESADF_DECODER_GENOMES=500 .venv/bin/pytest tests/test_decoder.py   # fewer ra
 .venv/bin/pytest tests/test_decoder_scenarios.py   # decoder and search over applications with scenarios (about 7 minutes)
 .venv/bin/pytest tests/test_search.py        # search (about 25 minutes, 22 of them in the exit test)
 .venv/bin/pytest tests/test_exhaustive.py    # variants, analysis cache, search against the exact front (about 2.5 minutes)
+.venv/bin/pytest tests/test_scale.py         # graph generator, run profile, a 128-actor run
 SAFESADF_SEARCH_SEEDS=2 .venv/bin/pytest tests/test_search.py   # fewer seeds in the exit test
 ```
 
@@ -613,6 +614,43 @@ loss of its own ([design.md](design.md#recovery-bindings), input in
 # ...
 # checker: pass, 58 records
 ```
+
+### Generated problems
+
+`tools/generate_graph.py` writes a random graph and the problem around it from
+a seed ([design.md](design.md#generated-graphs), files in
+[inputs.md](inputs.md#generated-problems)). Every value in it is illustrative.
+
+```bash
+for n in 16 32 64 128; do
+  .venv/bin/python tools/generate_graph.py --actors $n --seed 1 --out runs/graphs/n$n
+done
+.venv/bin/python tools/generate_graph.py --actors 16 --seed 1 --scenarios 3 \
+    --out runs/graphs/n16_k3
+.venv/bin/safesadf search runs/graphs/n128/static.yaml --out runs/n128 \
+    --evaluations 30000 --workers 4
+```
+
+| Option | Meaning |
+|---|---|
+| `--actors N`, `--seed S`, `--out DIR` | size, seed, and an empty or absent directory |
+| `--scenarios K` | `K` application scenarios, written as an FSM-SADF file; 0 (default) writes an SDF graph |
+| `--mean-degree D`, `--max-degree M` | channels at an actor, on average (default 3) and at most (default 5) |
+| `--max-repetition R` | repetition counts drawn from 1 to `R` (default 1: single-rate) |
+| `--time-min`, `--time-max` | range of the nominal execution times (default 10 to 100) |
+| `--sil3`, `--sil2` | share of actors with SIL 3 and SIL 2 (default 0.25 each); the rest has SIL 1 |
+| `--fault-model` | `random_hw` (default), `systematic_sw` or `both` |
+| `--loss` | `drop` (default), `fail_safe` or `recover` ([design.md](design.md#generated-graphs)) |
+| `--restart T` | migration delay with `--loss recover` (default 10) |
+| `--pst-factor F` | process safety time as a multiple of the sum of the nominal times, or `none` (default 2) |
+| `--platform FILE` | default `data/platform/mixed_3type.xml` |
+
+`static.yaml` of a directory uses SafeDSE's catalogue and `modes.yaml` the
+library of patterns with modes, on the same graph, platform and SILs. With
+`--loss recover` the static one has health scenarios too.
+
+`run.json` of a search says where its time went
+([design.md](design.md#profile-of-a-run)).
 
 ### Evaluating every design of a tiny problem
 

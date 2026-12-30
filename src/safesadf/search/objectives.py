@@ -79,7 +79,12 @@ def check_metrics(problem: Problem, names: Sequence[str]) -> None:
 
 def digest(design: Design) -> str:
     """A hash of the design's canonical JSON form: equal for equal designs."""
-    return hashlib.sha256(design.to_json().encode()).hexdigest()
+    return text_digest(design.to_json())
+
+
+def text_digest(text: str) -> str:
+    """:func:`digest` of a design given as its canonical JSON text."""
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def constraint_vector(problem: Problem, violations: Sequence[Violation],

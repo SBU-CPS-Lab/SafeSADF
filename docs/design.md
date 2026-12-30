@@ -1001,6 +1001,51 @@ profile marked as default applies.
 
 ---
 
+### Generated graphs
+
+*Implemented* (`tools/generate_graph.py`, `tests/test_scale.py`; files in
+[inputs.md](inputs.md#generated-problems)). Scale is measured on random graphs
+of any size, each written as a whole problem.
+
+- **A generator of its own.** SDF3 has two, and neither serves. At the pinned
+  commit `sdf3generate-sdf` seeds itself from `/dev/urandom` and takes no seed,
+  so a graph cannot be produced again from recorded settings, and
+  `sdf3generate-fsmsadf` ends with an uncaught `std::out_of_range` while it
+  chooses the channels for initial tokens, on every run. The files are written
+  in SDF3's format.
+- **Reproducible from the seed.** Every draw comes from Python's
+  `Random.random()`, whose sequence for a seed is stable across versions, and
+  each purpose (topology, times, repetition counts, SILs) has a stream of its
+  own, so a change of one parameter does not shift the others' draws.
+- **A problem directory is self-contained.** It holds copies of the platform,
+  the cost model and both catalogues, with their SHA-256 in `generator.json`,
+  so that the same files result wherever it is written.
+- **The graph.** A random spanning tree over actors in a fixed order, plus
+  channels from earlier to later actors up to a mean degree of 3 and at most 5
+  channels per actor: connected and acyclic, without initial tokens. With
+  application scenarios, the actors and channels are the same in every
+  scenario; execution times and, for multi-rate graphs, repetition counts
+  differ, and every scenario may follow every other.
+- **Times and SILs.** Nominal times are uniform in 10 to 100; the time on a
+  core type and mode is the nominal one times the mode's cycle factor, rounded
+  up. A pattern component takes its owner's time multiplied by the ratio of the
+  [library's reference chain](patterns.md) (`data/library/WCETs.xml`); the
+  generator takes the component keys from the catalogues. A quarter of the
+  actors requires SIL 3, a quarter SIL 2, the rest SIL 1. All of this is
+  illustrative.
+- **The loss reaction is `drop` by default**, not the tool's `fail_safe`. A
+  generated problem has one application, and with `fail_safe` the loss of a
+  card that holds any unprotected actor stops all of it
+  ([Loss reactions](#loss-reactions)). With random designs on the default
+  platform, 64 actors then gave no design with a takeover at all, and the modal
+  problem measured nothing but its nominal period; dropping only SIL 1 actors
+  gave none either. `--loss recover` keeps every function by migration, but it
+  makes the static-catalogue problem modal too. All three can be chosen.
+- **The process safety time** is twice the sum of the nominal times of one
+  iteration (`--pst-factor`), which some random designs miss and most meet. No
+  period is bounded. The fault model is `random_hw`, under which the library's
+  patterns are admissible: under `both` none of them covers every fault class.
+
 ## Patterns
 
 ### Pattern catalogue
@@ -2397,6 +2442,10 @@ The operators work per block instead:
 - **Cache.** The digest of a design is the SHA-256 of its canonical JSON
   text. A run keeps the outcome of every design it evaluated; a genome that
   decodes to a known design is not analysed again.
+- **Decoded once.** A genome is decoded to find duplicates before it is known
+  whether its design will be evaluated. The design and the decoder's violations
+  are kept until the end of the batch and handed, as JSON text, to the process
+  that evaluates them.
 - **Process pool.** Decoding (for the digests) and evaluation run in worker
   processes, each with its own decoder and SDF3 back end; the main process
   keeps the cache and pymoo. The results do not depend on the number of
@@ -2417,6 +2466,87 @@ The operators work per block instead:
   the evaluator. The checker's exact analysis would be faster on these sizes,
   but the evaluator must share no code with the checker
   ([Independent checker](#independent-checker)).
+
+### Profile of a run
+
+*Implemented* (`search/profile.py`). Each process counts the time it spends
+decoding, evaluating, within that in the analysis back end, and within that in
+the SDF3 processes, with the number of questions asked and answered from the
+cache; `run.json` holds the sums ([inputs.md](inputs.md#search-results)) and
+the time of the checker. The difference of the last two times is the back
+end's own work, mostly the writing of the model file. The sums are over
+processes, so the share of a run spent in SDF3 is
+`tool_seconds / (workers × seconds)`, and its share of the work of the
+processes `tool_seconds / (decode_seconds + evaluation_seconds)`. The times are
+wall-clock times and differ from run to run. With several workers the split
+between calls and cache hits does too, because each process has its own cache.
+The CSV files do not.
+
+### Time at scale
+
+Measured on [generated problems](#generated-graphs) (seed 1, default
+parameters) on the development machine, 4 cores with 8 hardware threads.
+Per design, one process, means of 20 random genomes (static catalogue) and 3
+(library with modes); no cache:
+
+| Actors | Static: evaluation (in SDF3) | Checker | Modes: evaluation (in SDF3), calls | Checker |
+|---|---|---|---|---|
+| 16 | 0.011 s (0.006) | 0.006 s | 1.5 s (0.8), 28 | 0.33 s |
+| 32 | 0.022 s (0.012) | 0.018 s | 3.6 s (2.0), 32 | 1.1 s |
+| 64 | 0.050 s (0.029) | 0.062 s | 8.5 s (4.9), 33 | 2.8 s |
+| 128 | 0.128 s (0.086) | 0.283 s | 20 s (13), 33 | 6.8 s |
+
+Decoding takes 1 to 11 ms (static) and 9 to 87 ms (modes) on top. The checker
+times are for its whole check.
+
+Two runs of 128 actors with 8 worker processes, both with every reported
+design passing the checker:
+
+| | Static catalogue | Library with modes |
+|---|---|---|
+| evaluations, wall time | 30,000 in 768 s | 200 in 1343 s |
+| in SDF3, of workers × wall time | 42 % | 54 % |
+| work of the processes: in SDF3 | 48 % | 58 % |
+| the back end's own work, mostly writing the model file | 24 % | 34 % |
+| the rest of the evaluation | 20 % | 7 % |
+| decoding | 8 % | 0.4 % |
+
+At this rate a modal run of 30,000 evaluations would take more than two days.
+
+- **Workers.** 1000 evaluations of the static problem took 126, 72, 47 and 40 s
+  with 1, 2, 4 and 8 processes. The work of one process grows with their
+  number, so beyond the 4 cores little is gained.
+- **Two costs that profiling removed**, both with result files unchanged byte
+  for byte: the WCET table collected its keys again at every lookup, which took
+  about half the time of a single-process run on 128 actors, and every new
+  genome was decoded twice, to find duplicates and again to evaluate it. The
+  same 1000 evaluations took 187 s before and 126 s after with 1 process, 69 s
+  and 47 s with 4.
+
+**Making evaluation cheaper** (proposed, not implemented). SDF3 and the writing
+of its input take most of the time, so:
+
+1. **Write the model file without ElementTree.** Its serialiser runs in Python;
+   on modal models of 16 actors, building and serialising the file was about
+   45 % of the time in the back end. SDF3 would read the same content, so
+   equal result files are the test. This is the cheapest step.
+2. **Fewer latency calls.** A modal design asks about 33 questions, and the
+   latencies are the long ones: on 16 actors 106 ms each against 14 ms for a
+   throughput, so most of the time although not most of the calls. Leaving them
+   out for a design that already breaks another constraint would save time on
+   infeasible designs, but changes how they are ranked, and so what a search
+   finds.
+3. **An analysis in the process**, behind `AnalysisBackend`, to save both the
+   file and the tool's process. It has to be written separately from the
+   checker: an evaluator that used the checker's analysis would agree with it
+   by construction, and the [check](#independent-checker) would show nothing.
+   Whether it would be faster depends on the instance. The checker's exact
+   analysis in Python takes a third of the SDF3 route on the problems above,
+   and also on 64 actors on a platform with 24 cards of each type (108 s
+   against 345 s, 126 cores used). With that platform and `--loss fail_safe`,
+   where few health scenarios remain, it is slower: 20 s against 13 s at 64
+   actors and 52 s against 17 s at 128. A prototype would have to be measured
+   on both kinds.
 
 ### Cache of analysis results
 
@@ -2890,6 +3020,8 @@ reason as above.
 ## Known limitations
 
 - Communication is ideal (no bus delay, no buffer sizing).
+- Generated graphs have no feedback channels and no initial tokens, and their
+  actors have no state ([Generated graphs](#generated-graphs)).
 - SDF3's results carry six significant digits; exact values come from the
   reference analysis, whose run time grows with nodes times edges of the
   max-plus automaton.
