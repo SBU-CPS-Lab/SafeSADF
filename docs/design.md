@@ -3,7 +3,7 @@
 This document records the design decisions behind SafeSADF, with their
 reasons, and the assumptions and limitations that follow from them. Source
 comments point here with links of the form `docs/design.md#<section>`.
-Decisions for parts that are not yet implemented are marked *planned*.
+Everything described is implemented unless the text says otherwise.
 
 Contents
 
@@ -931,7 +931,7 @@ producing a plausible number far from its cause. Concretely:
 
 - Data classes are immutable and validate their structure on construction
   (unique names, channel endpoints that exist, positive rates), so a problem
-  built in memory, as generated graphs will be, meets the same rules as one
+  built in memory meets the same rules as one
   read from files. Errors that the data class raises are completed with file
   and element by the parser that read the file.
 - A graph must be consistent and connected. The repetition vector of a
@@ -3007,8 +3007,8 @@ loads none.
 
 SafeDSE's input formats (SDF3 application graphs, both platform dialects, WCET
 table, design constraints, safety specification, cost model) and its pattern
-catalogue are reused; the catalogue will be extended with modes
-([inputs.md](inputs.md)). Its well-formedness checks, guarded superposition
+catalogue are reused, and pattern templates with modes extend the catalogue's
+records ([inputs.md](inputs.md)). Its well-formedness checks, guarded superposition
 ([Patterns](#patterns)) and SDF-to-HSDF unfolding are carried over (the unfolding without
 auto-concurrency self-loops, see [SDF to HSDF unfolding](#sdf-to-hsdf-unfolding)).
 Its verifier and its exact period computation are not reused: the checker of
@@ -3020,6 +3020,10 @@ reason as above.
 ## Known limitations
 
 - Communication is ideal (no bus delay, no buffer sizing).
+- A search cannot be resumed, and an analysis that exceeds its time limit (60 s
+  per SDF3 call) ends the whole run.
+- Designs with health scenarios are costly to evaluate, mostly because of the
+  SDF3 calls and the files written for them ([Time at scale](#time-at-scale)).
 - Generated graphs have no feedback channels and no initial tokens, and their
   actors have no state ([Generated graphs](#generated-graphs)).
 - SDF3's results carry six significant digits; exact values come from the

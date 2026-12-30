@@ -44,6 +44,10 @@ python3 -m venv .venv
 
 ## Tests
 
+The whole suite takes about an hour in one process on 4 cores, half of it
+`tests/test_search.py`. The tests that compare with a SafeDSE checkout are
+skipped unless `SAFEDSE` names one.
+
 ```bash
 .venv/bin/pytest                    # everything
 .venv/bin/pytest -m "not sdf3"      # only tests that do not call SDF3

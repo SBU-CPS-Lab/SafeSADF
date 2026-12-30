@@ -8,7 +8,7 @@ Input files for tests and examples, in the formats described in
 All files except `problems/`, `modes/`, `library/`, `risk/`, `recovery/`,
 `tiny/`, `case_study/`, `patterns_modes.yaml` and this file are copies of the
 inputs of [SafeDSE](https://github.com/SBU-CPS-Lab/SafeDSE) (BSD-3-Clause), at the same
-relative paths, with their comments unchanged. Two consequences:
+relative paths, with their comments unchanged. This means:
 
 - Comments that point to `docs/inputs.md` or `docs/design.md` refer to the
   SafeDSE documentation, not to this repository.

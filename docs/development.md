@@ -1,7 +1,37 @@
 # Development
 
-Rules for everyone who changes SafeSADF. They keep results reproducible and
-the code checkable by someone who did not write it.
+For everyone who changes SafeSADF: where to start, how to extend it, and the
+rules that keep results reproducible and the code checkable by someone who did
+not write it.
+
+## Where to start
+
+1. Install and run the tests ([usage.md](usage.md)).
+2. Run the two hand-built examples in `examples/`; their docstrings derive the
+   periods by hand. They show what a scenario graph of a mapped design is.
+3. Read the pipeline and the module table in
+   [architecture.md](architecture.md), then the modelling approach in
+   [design.md](design.md#modelling-approach).
+4. Follow one design through the code: `safesadf analyse` on the case study
+   (`data/case_study/README.md`) goes through `cli.py`, `evaluate/analysis.py`,
+   `evaluate/timing.py`, `patterns/modes.py`, `evaluate/bag.py` and the back end.
+5. For the search, read `search/run.py`, then `search/problem.py`, which joins
+   `decode/decoder.py` to the evaluator.
+
+## Extending the tool
+
+| Change | Where | Also |
+|---|---|---|
+| a pattern that the existing mode constructs can express | a record in a catalogue file ([inputs.md](inputs.md#pattern-template-with-modes)); the library is `data/patterns_modes.yaml` | its source in [patterns.md](patterns.md), its WCET keys, a case in `tests/test_library.py` |
+| a new field or rule of an input | the reader in `model/` | the checker's own reader in `check/`, [inputs.md](inputs.md), a test of the rejected input |
+| a new figure or constraint | `evaluate/`, then `search/objectives.py` (`METRICS` or `CONSTRAINTS`) | the evaluation file, and its recomputation in `check/` |
+| a new decision for the search | a gene block in `decode/layout.py` and `decode/decoder.py`, its operators in `search/operators.py` | the design file if the decision is not already in it, `search/exhaustive.py`, the decoder tests |
+| another algorithm | `search/algorithms.py` | [usage.md](usage.md#searching) |
+| another analysis back end | an `AnalysisBackend` (`evaluate/backend.py`) | agreement with `check/maxplus.py` as in `tests/test_oracle.py`; it must not share code with the checker |
+
+The checker is written separately on purpose. Implement a rule there from its
+description in [design.md](design.md), not by calling or copying the code it
+checks.
 
 ## Structure
 
@@ -62,5 +92,6 @@ the code checkable by someone who did not write it.
 
 ## Long runs
 
-The SDF3 build and long searches run in the background with their output in
-a log file; a search writes one result row per finished run and can resume.
+Run the SDF3 build and long searches in the background with their output in
+a log file. A search writes its result files when its run ends and cannot be
+resumed; with several seeds, the finished seeds are kept.

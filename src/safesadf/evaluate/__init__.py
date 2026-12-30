@@ -1,6 +1,6 @@
 """Evaluation of mapped designs.
 
-Implemented: binding-aware scenario graphs (:mod:`~safesadf.evaluate.bag`)
+Binding-aware scenario graphs (:mod:`~safesadf.evaluate.bag`)
 on unfolded graphs (:mod:`safesadf.model.hsdf`),
 the analysis interface (:mod:`~safesadf.evaluate.backend`), its SDF3
 implementation (:mod:`~safesadf.evaluate.sdf3_backend`,

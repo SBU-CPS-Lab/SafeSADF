@@ -22,51 +22,31 @@ cost model.
 
 ## Status
 
-Early development. Implemented: the FSM-SADF model, SDF to HSDF unfolding,
-binding-aware scenario graphs (one static-order cycle per core, each firing
-copy bound and ordered), the analysis interface with its SDF3 implementation,
-the timing part of the evaluator (guaranteed throughput and per-scenario
-period), an exact max-plus analysis in rational arithmetic that SDF3's
-results are checked against, the readers of SafeDSE's input formats with
-the problem file that combines them (`safesadf.model.load_problem`, example
-inputs in `data/`), the design data model with its JSON file
-(`safesadf.design`), two patterns modelled by hand on two cores
-(`examples/`), SafeDSE's pattern catalogue with its guarded
-superposition (`safesadf.patterns.superpose`), and the evaluation of a static
-design: period per application, cost terms with SIL promotion and
-partitioning, memory and constraint violations (`Evaluator.evaluate`; it
-reproduces three of SafeDSE's verified optima), and the independent checker
-of static designs (`python -m safesadf.check`), which re-validates a design
-from the input files with its own readers and exact analysis, and the genome
-layout and decoder of the search (`safesadf.decode`), which turns every
-genome within bounds into a design that the checker accepts, and the search
-(`safesadf search`): NSGA-II (or NSGA-III or SMS-EMOA) over that genome with operators per gene block,
-evaluation in worker processes, result files, and every reported design
-re-validated by the checker; it finds SafeDSE's total-cost optima of two
-instances. Pattern templates with operating modes, a library of six with
-their sources (`data/patterns_modes.yaml`, [docs/patterns.md](docs/patterns.md)),
-are composed into the health scenarios of a design under the single-fault
-hypothesis (`safesadf.patterns.modes`); the throughput of every mode is
-analysed against per-mode bounds, and the takeover latency of every
-application on the loss of every fault unit against its process safety time
-(`safesadf.evaluate.timing`). The risk figure, a Markov chain over the health
-modes with failure rates per fault unit, coverage and common cause, gives
-the average frequency of a dangerous failure; a takeover beyond the process
-safety time counts as one, so the figure depends on the mapping
-(`safesadf.evaluate.risk`). Applications may have scenarios of their own,
-read from SDF3's FSM-SADF files (`safesadf.model.parse_scenario_app`), which
-are combined with the health scenarios. `safesadf analyse` reports the
-periods per mode, latencies, costs, memory and risk of one design, and the
-independent checker re-validates designs with health scenarios with its own
-composition and exact analysis, and recomputes their risk figure by its own
-method. `data/case_study/` is a UAV with
-mixed-criticality modes and TMR patterns after Medina et al. (SIES 2016). The
-search also chooses the variant of a pattern (hot, warm or cold standby),
-takes the per-mode periods and takeover latencies as constraints and the
-risk figure as an objective, and on a tiny problem its front can be compared
-with that of every design (`safesadf.search.exhaustive`). The search over
-applications with scenarios is designed (see
-[docs/architecture.md](docs/architecture.md)) but not yet implemented.
+Version 0.1.0. SafeSADF is a research tool: the parts below are implemented
+and tested, and [Limits](#limits) says what they do not cover.
+
+| Part | What it does |
+|---|---|
+| Inputs | SafeDSE's input formats, applications with scenarios of their own (SDF3's FSM-SADF files), and a problem file that names them ([docs/inputs.md](docs/inputs.md)) |
+| Patterns | SafeDSE's catalogue with its guarded superposition, and a library of six templates with operating modes and their sources ([docs/patterns.md](docs/patterns.md)) |
+| Health scenarios | the modes of the chosen patterns, composed under the single-fault hypothesis; recovery of unprotected actors on other cores |
+| Analysis | guaranteed period per application and per mode, takeover latency against the process safety time, cost terms with SIL promotion and partitioning, memory, and a risk figure (average frequency of a dangerous failure) from a Markov chain over the health modes |
+| Search | pattern, variant, binding, static orders, core modes and recovery targets, with NSGA-II, NSGA-III or SMS-EMOA; every reported design is re-validated |
+| Independent checker | recomputes a design's figures from the input files with its own readers, exact max-plus analysis and risk solution |
+| Reference tools | every design of a tiny problem with its exact front, quality indicators, a seeded graph generator |
+
+### Limits
+
+- Communication is ideal: no bus delay and no buffer sizing.
+- One fault of one unit; the detector and the mode manager are trusted.
+- Designs with health scenarios are slow to evaluate (seconds to tens of
+  seconds per design from 16 to 128 actors), so long searches on large graphs
+  are not yet practical.
+- A search cannot be resumed, and one analysis that exceeds its time limit
+  ends it.
+
+The full list, with reasons, is in
+[docs/design.md](docs/design.md#known-limitations).
 
 ## Quick start
 
@@ -101,12 +81,12 @@ print(f"{timing.period['run']:.4f}")     # 6.0000; SDF3 reports six significant 
 
 | Document | Content |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | packages, responsibilities and interfaces, implemented and planned |
+| [docs/architecture.md](docs/architecture.md) | the pipeline, packages, modules and their interfaces |
 | [docs/design.md](docs/design.md) | design decisions and their reasons, assumptions, limitations |
 | [docs/inputs.md](docs/inputs.md) | input formats: what is reused from SafeDSE and what is added for modes |
 | [docs/patterns.md](docs/patterns.md) | the pattern library: structure, modes, reactions and source of every pattern |
 | [docs/usage.md](docs/usage.md) | installation, the SDF3 build, the Python interface, tests |
-| [docs/development.md](docs/development.md) | rules for contributors |
+| [docs/development.md](docs/development.md) | where to start reading, how to extend the tool, rules for contributors |
 
 ## License
 

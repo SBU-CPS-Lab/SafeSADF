@@ -9,7 +9,7 @@ of candidate core slots; the search decides which cards to buy and which
 cores to populate. Not carried over: the symmetry classes of the slots, which
 serve the constraint-programming model of SafeDSE.
 
-Two dialects are read (docs/inputs.md#platform):
+Two dialects are read (docs/inputs.md#reused-and-added):
 
 ``<fcr_template name max_instances monetary><processor model count max_sil mem .../>``
     the SafeDSE form;

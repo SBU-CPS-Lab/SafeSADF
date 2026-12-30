@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "safesadf"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Safety architecture patterns as scenarios of scenario-aware dataflow: timing, cost and risk analysis of mapped designs, and design-space exploration"
 readme = "README.md"
 license = "BSD-3-Clause"

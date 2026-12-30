@@ -1,7 +1,7 @@
 # Architecture
 
 SafeSADF is a Python package with an external analysis kernel (SDF3). This
-document describes its parts, their interfaces and which of them exist. The
+document describes its parts and their interfaces. The
 reasons behind the choices are in [design.md](design.md), the input formats
 in [inputs.md](inputs.md), the patterns of the library in
 [patterns.md](patterns.md), the commands in [usage.md](usage.md).
@@ -42,8 +42,8 @@ in [inputs.md](inputs.md), the patterns of the library in
 
 ## Packages and modules
 
-Status: **done** means implemented and tested; **planned** means designed
-here but not written.
+Status: **done** means implemented and tested; a remark in brackets says
+what the module leaves out or where that part lives.
 
 | Module | Responsibility | Status |
 |---|---|---|
@@ -101,7 +101,8 @@ it reports. Nothing imports `search` except `cli.py`.
 
 ## Interfaces
 
-Implemented:
+The main names of every module, as a map into the code; the docstrings are
+the reference:
 
 ```python
 # model/fsmsadf.py
