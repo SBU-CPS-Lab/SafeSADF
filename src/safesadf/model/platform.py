@@ -62,6 +62,7 @@ class CoreType:
     partitionable: bool = False
     partition_cost: int = 0
     failure_rate: float | None = None
+    coverage: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "modes", tuple(self.modes))
@@ -75,7 +76,7 @@ class CoreType:
             if m.cycle <= 0:
                 raise InputError(f"core type {self.model!r}: mode {m.name!r} has cycle factor "
                                  f"{m.cycle}, which must be positive")
-        _check_rate(f"core type {self.model!r}", self.failure_rate)
+        _check_rate(f"core type {self.model!r}", self.failure_rate, self.coverage)
 
     def mode(self, name: str) -> Mode:
         for m in self.modes:
@@ -89,16 +90,19 @@ class FcrTemplate:
     """A card: up to ``max_instances`` of it may be bought at ``monetary``
     each; one card holds ``cores`` = ((core type, count), ...).
     ``failure_rate`` is the rate of dangerous failures of one card per hour,
-    ``None`` when the platform states none."""
+    ``None`` when the platform states none; ``coverage`` the probability that
+    such a failure is detected, ``None`` when the card has no coverage of its
+    own."""
     name: str
     max_instances: int
     monetary: int
     cores: tuple[tuple[CoreType, int], ...]
     failure_rate: float | None = None
+    coverage: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cores", tuple(self.cores))
-        _check_rate(f"card {self.name!r}", self.failure_rate)
+        _check_rate(f"card {self.name!r}", self.failure_rate, self.coverage)
 
 
 @dataclass(frozen=True)
@@ -194,7 +198,7 @@ def _core_type(r: Reader, p: ET.Element, types: dict[str, CoreType]) -> CoreType
             mem=mem,
             partitionable=r.boolean(p, "partitionable", False),
             partition_cost=r.integer(p, "partition_cost", 0, minimum=0),
-            failure_rate=_rate(r, p))
+            failure_rate=_rate(r, p), coverage=_coverage(r, p))
     except InputError as e:
         raise e.located(r.path, f"<processor model={model!r}>") from None
     known = types.setdefault(model, ct)
@@ -212,7 +216,8 @@ def _read_templates(r: Reader, types: dict[str, CoreType]) -> list[FcrTemplate]:
         if not cores:
             raise r.error(t, "holds no <processor>")
         templates.append(FcrTemplate(r.text(t, "name"), r.integer(t, "max_instances", 1, minimum=1),
-                                     r.integer(t, "monetary", 0, minimum=0), cores, _rate(r, t)))
+                                     r.integer(t, "monetary", 0, minimum=0), cores, _rate(r, t),
+                                     _coverage(r, t)))
     names = [t.name for t in templates]
     if len(set(names)) != len(names):
         raise InputError("two <fcr_template> elements have the same name")
@@ -259,7 +264,7 @@ def _expand_flat(r: Reader, types: dict[str, CoreType]) -> Platform:
             slots.append(Slot(len(slots), core_type, fcr.index, 0))
     templates = tuple(
         FcrTemplate(model, sum(1 for s in slots if s.core_type is ct), 0, ((ct, 1),),
-                    ct.failure_rate)
+                    ct.failure_rate, ct.coverage)
         for model, ct in types.items())
     return Platform(r.root.get("name", "platform"), templates, tuple(fcrs), tuple(slots),
                     tuple(types.values()), _read_bus(r))
@@ -272,7 +277,15 @@ def _rate(r: Reader, el: ET.Element) -> float | None:
     return r.number(el, "failure_rate", minimum=0.0)
 
 
-def _check_rate(what: str, rate: float | None) -> None:
+def _coverage(r: Reader, el: ET.Element) -> float | None:
+    """The optional ``coverage`` of an element: the probability that its
+    failure is detected."""
+    return r.number(el, "coverage", None, minimum=0.0, maximum=1.0)
+
+
+def _check_rate(what: str, rate: float | None, coverage: float | None) -> None:
     if rate is not None and not (0 <= rate < float("inf")):
         raise InputError(f"{what}: failure rate {rate} must be a finite number of at least 0 "
                          f"per hour")
+    if coverage is not None and not 0 <= coverage <= 1:
+        raise InputError(f"{what}: coverage {coverage} must lie between 0 and 1")

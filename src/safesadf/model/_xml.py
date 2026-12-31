@@ -45,6 +45,15 @@ class Reader:
     def error(self, el: ET.Element, message: str) -> InputError:
         return InputError(message, path=self.path, where=describe(el))
 
+    def only(self, el: ET.Element, *attrs: str) -> None:
+        """Reject an attribute that is not one of ``attrs``. For elements whose
+        optional attributes switch something on: a misspelt one would leave
+        the default in force without a word."""
+        for attr in el.attrib:
+            if attr not in attrs:
+                raise self.error(el, f"unknown attribute {attr!r}; the attributes are "
+                                     f"{list(attrs)}")
+
     def text(self, el: ET.Element, attr: str, default: object = _MISSING) -> str:
         if attr in el.attrib:
             return el.attrib[attr]

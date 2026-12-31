@@ -203,6 +203,12 @@ def _report(analysis, problem) -> list[str]:
         r = analysis.risk
         lines.append(f"risk: PFH {r.pfh:.4g} per hour over {r.mission_time:g} h ("
                      + ", ".join(f"{a} {x.pfh:.4g}" for a, x in r.applications.items()) + ")")
+        for a, x in r.applications.items():
+            if x.service is not None:
+                s = x.service
+                lines.append(f"service {a}: operational {s.operational:.6g}, degraded "
+                             f"{s.degraded:.6g} of the mission; safe stops {s.stop_rate:.4g} per "
+                             f"hour")
     if analysis.violations:
         lines.append("violations: " + "; ".join(f"{v.kind} {v.subject} by {v.amount:.6g}"
                                                for v in analysis.violations))

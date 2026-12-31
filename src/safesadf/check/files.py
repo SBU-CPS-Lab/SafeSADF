@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -54,14 +54,18 @@ class DesignFile:
 class RiskFigures:
     """The risk figure that the tool reports: the design's PFH, the mission
     time, and per application its PFH and the probabilities of ``unsafe``
-    and ``safe`` at the mission time."""
+    and ``safe`` at the mission time. ``service`` holds the service measure
+    of the applications for which the file states one."""
     pfh: float
     mission_time: float
     applications: Mapping[str, Mapping[str, float]]
+    service: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "applications", MappingProxyType(
             {a: MappingProxyType(dict(x)) for a, x in self.applications.items()}))
+        object.__setattr__(self, "service", MappingProxyType(
+            {a: MappingProxyType(dict(x)) for a, x in self.service.items()}))
 
 
 @dataclass(frozen=True)
@@ -267,14 +271,21 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
         r = _obj("risk", doc["risk"], ("pfh", "mission_time", "applications"))
         if not isinstance(r["applications"], dict):
             raise FileFormatError("risk.applications must be an object")
-        apps = {}
+        apps, service = {}, {}
         for app, x in r["applications"].items():
             where = f"risk.applications[{app!r}]"
-            x = _obj(where, x, ("pfh", "unsafe", "safe"))
+            x = _obj(where, x, ("pfh", "unsafe", "safe"), ("service",))
+            if "service" in x:
+                s = _obj(f"{where}.service", x["service"], ("operational", "degraded",
+                                                            "stop_rate"))
+                service[app] = {k: _num(f"{where}.service.{k}", v,
+                                        high=None if k == "stop_rate" else 1 + 1e-9)
+                                for k, v in s.items()}
             apps[app] = {"pfh": _num(f"{where}.pfh", x["pfh"]),
                          "unsafe": _num(f"{where}.unsafe", x["unsafe"], high=1),
                          "safe": _num(f"{where}.safe", x["safe"], high=1)}
         risk = RiskFigures(_num("risk.pfh", r["pfh"]),
-                           _num("risk.mission_time", r["mission_time"], positive=True), apps)
+                           _num("risk.mission_time", r["mission_time"], positive=True), apps,
+                           service)
     return EvaluationFile(doc.get("problem"), period, costs, memory, exec_time,
                           figures["mode_periods"], figures["latency"], risk, reference)

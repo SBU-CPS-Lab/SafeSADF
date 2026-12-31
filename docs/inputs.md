@@ -215,7 +215,7 @@ memory entry and two execution times.
 | `mode_periods` | optional, designs with health scenarios: per application, the period of every health mode in which it runs (`nominal`, `takeover_<unit>`, `post_<unit>`) |
 | `latency` | optional, designs with health scenarios: per application, the takeover latency on the loss of every fault unit that it survives with an output |
 | `latency_reference` | optional, with `latency`: per application, the period of the nominal output schedule against which its latencies are measured, the nominal period raised by the back end's tolerance ([design.md](design.md#takeover-latency)); the checker allows a latency twice its excess over the exact period |
-| `risk` | optional, designs with health scenarios whose problem states `<risk>` and failure rates: `pfh`, the design's average frequency of dangerous failure per hour; `mission_time` in hours; `applications`, per application its `pfh` and the probabilities `unsafe` and `safe` at the mission time ([design.md](design.md#risk-figure)) |
+| `risk` | optional, designs with health scenarios whose problem states `<risk>` and failure rates: `pfh`, the design's average frequency of dangerous failure per hour; `mission_time` in hours; `applications`, per application its `pfh` and the probabilities `unsafe` and `safe` at the mission time ([design.md](design.md#risk-figure)), and, when the problem asks for it, `service`: `operational` and `degraded` (fractions of the mission) and `stop_rate` (safe stops per hour) ([design.md](design.md#risk-figure-options)) |
 
 `costs` may be left out when the problem has no cost model; the checker
 then fails its `cost` record. For a design with health scenarios, `period`
@@ -278,7 +278,7 @@ nodes, with `moved`: the slots of each moved node before and after),
 ([design.md](design.md#independent-checker)). When the problem states
 `<risk>` and failure rates, the figures add `risk`. It has the same keys as
 in the evaluation file, with each application's `error_bound`, the
-checker's bound on the error of its probabilities. The log then has one
+checker's bound on the error of its probabilities, and one for its `service`. The log then has one
 `risk` record per application (the figure, `error_bound`, the units whose
 loss misses the process safety time in `late`, `states`, `groups`, `rates`,
 and `claimed` when there is an evaluation file), and one for the design.
@@ -538,7 +538,7 @@ values are illustrative.
 |---|---|---|---|
 | `<fcr_template>` | `failure_rate` | dangerous failures of one card per hour; the rate of an `fcr` fault unit | none |
 | `<processor>` | `failure_rate` | dangerous failures of one core per hour; the rate of a `core` fault unit, and in the flat dialect also of the processor's single-core FCR | none |
-| `<risk>` | `coverage` | the probability that a failure of a fault unit is detected, IEC 61508's diagnostic coverage DC; the same for every unit; 0 to 1 | required |
+| `<risk>` | `coverage` | the probability that a failure of a fault unit is detected, IEC 61508's diagnostic coverage DC, for every unit that has none of its own ([options](#options-of-the-risk-figure)); 0 to 1 | required |
 | `<risk>` | `beta` | the common-cause factor of undetected failures of identical channels; 0 to 1 | required |
 | `<risk>` | `beta_detected` | the common-cause factor of detected failures (IEC's β_D); 0 to 1 | `beta` |
 | `<risk>` | `mission_time` | hours over which the figure is computed; positive | required |
@@ -549,7 +549,42 @@ A rate is a finite number of at least 0, and a rate of 0 means that the unit
 does not fail. A unit takes the rate of its card's template (`fcr`) or of
 its core type (`core`); fault unit `node` has no rate. Two processors with
 the same `model` must state the same rate, as they must state the same
-modes. At most one `<risk>` element is allowed.
+modes. At most one `<risk>` element is allowed, and an attribute of it that neither
+this table nor the next one names is an error.
+
+### Options of the risk figure
+
+They refine the figure ([reasons](design.md#risk-figure-options)). Without
+them, or with the defaults, it is the same to the last digit.
+`data/risk/chain_options.yaml` uses all of those below but `coverage`; its
+values are illustrative.
+
+```xml
+<fcr_template name="channel" monetary="10" failure_rate="5e-6" coverage="0.99">
+
+<safety>
+  <risk coverage="0.9" beta="0.02" mission_time="87600" repair_time="8" proof_test_interval="8760"
+        dormancy="0.1" dormant_coverage="0.6" startup_failure="0.01"
+        proof_test_coverage="0.9" failed_spare="unsafe" service="true"/>
+  <application name="uav" safe_state="false"/>
+</safety>
+```
+
+| Element | Attribute | Meaning | Default |
+|---|---|---|---|
+| `<fcr_template>` | `coverage` | the coverage of an `fcr` fault unit; 0 to 1 | that of `<risk>` |
+| `<processor>` | `coverage` | the coverage of a `core` fault unit, and in the flat dialect also of the processor's single-core FCR; 0 to 1 | that of `<risk>` |
+| `<risk>` | `dormancy` | the factor on the failure rate of a unit while no node of any application fires on it; 0 to 1 | 1 |
+| `<risk>` | `dormant_coverage` | the coverage of a unit while nothing fires on it; 0 to 1 | the unit's coverage |
+| `<risk>` | `startup_failure` | the probability that a node which the reaction to a loss starts, restores or moves fails to do so; a takeover with such a failure is dangerous; 0 to 1 | 0 |
+| `<risk>` | `proof_test_coverage` | the fraction of the undetected failures that a proof test can find (IEC 61508-6, B.3.2.5); no test ever finds the others; without effect when there is no `proof_test_interval`; 0 to 1 | 1 |
+| `<risk>` | `failed_spare` | `safe` or `unsafe`: where a detected loss leads when the reaction relies on a unit that has failed silently before | `safe` |
+| `<risk>` | `service` | `true` adds the service measure to the figure | `false` |
+| `<application>` | `name` | the application that the element describes; at most one element per application | required |
+| `<application>` | `safe_state` | `false`: the application is not safe when it has stopped or runs in its fail-safe mode, so a detected loss that ends its function is dangerous | `true` |
+
+`<application>` is an element of the safety specification. An application
+that the problem does not have is an error.
 
 ## Pattern template with modes
 

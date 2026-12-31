@@ -1,0 +1,10 @@
+# chain.yaml with the options of the risk figure
+# (docs/design.md#risk-figure-options). Every value of this directory is
+# illustrative.
+applications: [../library/chain.sdf.xml]
+platform: platform.xml
+wcet: WCETs.xml
+constraints: desConst.xml
+safety: safety_options.xml
+patterns: ../patterns_modes.yaml
+cost_model: ../cost_model.xml

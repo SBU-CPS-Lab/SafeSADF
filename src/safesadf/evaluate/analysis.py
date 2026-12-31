@@ -33,7 +33,7 @@ from safesadf.design import Design, Violation, split_node
 from safesadf.evaluate.backend import AnalysisBackend
 from safesadf.evaluate.cost import Costs, NodeDemand, costs
 from safesadf.evaluate.evaluator import EVALUATION_FORMAT, EVALUATION_VERSION
-from safesadf.evaluate.risk import Risk, risk
+from safesadf.evaluate.risk import AppRisk, Risk, risk
 from safesadf.evaluate.timing import ModeTiming, mode_timing, state_sizes
 from safesadf.model.hsdf import HsdfGraph
 from safesadf.model.problem import Problem
@@ -96,7 +96,8 @@ class Analysis:
         if self.risk is not None:
             r = self.risk
             doc["risk"] = {"pfh": r.pfh, "mission_time": r.mission_time,
-                           "applications": {a: {"pfh": x.pfh, "unsafe": x.unsafe, "safe": x.safe}
+                           "applications": {a: {"pfh": x.pfh, "unsafe": x.unsafe, "safe": x.safe,
+                                                **_service(x)}
                                             for a, x in r.applications.items()}}
         return doc
 
@@ -151,6 +152,15 @@ def analyse(problem: Problem, design: Design, backend: AnalysisBackend | None = 
     found_risk = risk(problem, design, timing, backend, superposition) if with_risk else None
     return Analysis(problem.name, timing, found_costs,
                     {s: (u, c) for s, (u, c) in memory.items()}, tuple(violations), found_risk)
+
+
+def _service(x: AppRisk) -> dict:
+    """The service measure of an application, if it was asked for."""
+    if x.service is None:
+        return {}
+    s = x.service
+    return {"service": {"operational": s.operational, "degraded": s.degraded,
+                        "stop_rate": s.stop_rate}}
 
 
 def _baselines(problem: Problem, health: HealthModel) -> dict[str, int]:

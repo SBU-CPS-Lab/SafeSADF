@@ -26,6 +26,13 @@ continuous-time Markov chain, one per application:
   a fixed interval find latent failures (the multiphase Markov model of
   IEC 61508-6, B.5.2).
 
+Options refine these rules (docs/design.md#risk-figure-options); each default
+leaves the figure as it is without them: a lower failure rate and another
+coverage of units on which nothing fires, nodes that fail to start in a
+takeover, a coverage per unit, failures that no proof test finds
+(``hidden_<unit>``), an application without a safe stopped state, a takeover
+onto a unit that has failed silently, and a measure of the service.
+
 The figure of an application is IEC 61508's PFH over the mission time T,
 ``F(T) / T`` with ``F(T)`` the probability of reaching ``unsafe`` by T
 (IEC 61508-6, B.2.3.2 and B.5.2.2); the figure of a design is the sum over
@@ -45,18 +52,23 @@ from safesadf.evaluate.backend import AnalysisBackend
 from safesadf.evaluate.timing import ModeTiming, checked_health, mode_timing
 from safesadf.model.catalogue import OWNER, OWNER_PLACEHOLDER, PatternTemplate
 from safesadf.model.errors import InputError
+from safesadf.model.platform import CoreType, FcrTemplate
 from safesadf.model.problem import Problem
 from safesadf.model.safety import RiskSpec
-from safesadf.patterns.modes import NOMINAL, NO_PATTERN, POST, FaultUnit, HealthModel
+from safesadf.patterns.modes import (NOMINAL, NO_PATTERN, POST, TAKEOVER, FaultUnit,
+                                     HealthModel)
 from safesadf.patterns.superpose import Superposition
 
-__all__ = ["AppRisk", "Chain", "Risk", "SAFE", "UNSAFE", "ccf_groups", "drives_output", "risk",
-           "risk_chain", "risk_obstacle", "unit_rates"]
+__all__ = ["AppRisk", "Chain", "Risk", "SAFE", "Service", "UNSAFE", "ccf_groups",
+           "drives_output", "risk", "risk_chain", "risk_obstacle", "service_measure", "starting",
+           "unit_coverage", "unit_rates"]
 
 SAFE = "safe"
 UNSAFE = "unsafe"
 LATENT = "latent"
+HIDDEN = "hidden"
 MASKING = "masking"
+DEGRADED = "degraded"
 FAIL_SAFE = "fail_safe"
 """The service of an application in its safe state (``SERVICES`` of
 :mod:`safesadf.patterns.modes`)."""
@@ -126,16 +138,10 @@ class Chain:
         p[index[self.initial]] = 1.0
         tau = self.test_interval
         if tau is not None and self.tests:
-            phases, rest = divmod(t, tau)
-            # a remainder that is rounding noise of a whole number of phases
-            if rest > tau * (1 - 1e-12):
-                phases, rest = phases + 1, 0.0
+            phases, rest = self._phases(t)
             step = expm(q * tau)
-            link = np.eye(len(self.states))
-            for a, b in self.tests.items():
-                link[index[a], index[a]] = 0.0
-                link[index[a], index[b]] = 1.0
-            for _ in range(int(phases)):
+            link = self._link()
+            for _ in range(phases):
                 p = p @ step @ link
             if rest > 0:
                 p = p @ expm(q * rest)
@@ -144,10 +150,80 @@ class Chain:
         p = np.clip(p, 0.0, None)
         return {s: float(p[i]) for s, i in index.items()}
 
+    def occupancy(self, t: float) -> dict[str, float]:
+        """The expected fraction of the first ``t`` hours that the chain
+        spends in every state: the time average of :meth:`distribution`.
+
+        Between proof tests the average over a phase of ``h`` hours is
+        ``p int_0^1 e^{Q h s} ds``, a block of the exponential of the
+        augmented matrix ``[[Q h, I], [0, 0]]``.
+        """
+        if not 0 < t < float("inf"):
+            raise ValueError(f"time {t} must be finite and positive")
+        n = len(self.states)
+        index = {s: i for i, s in enumerate(self.states)}
+        q = self.generator()
+
+        def phase(h: float) -> tuple[np.ndarray, np.ndarray]:
+            both = np.zeros((2 * n, 2 * n))
+            both[:n, :n] = q * h
+            both[:n, n:] = np.eye(n)
+            e = expm(both)
+            return e[:n, :n], e[:n, n:]
+
+        spans, link = [t], np.eye(n)
+        if self.test_interval is not None and self.tests:
+            phases, rest = self._phases(t)
+            spans = [self.test_interval] * phases + ([rest] if rest > 0 else [])
+            link = self._link()
+        p = np.zeros(n)
+        p[index[self.initial]] = 1.0
+        spent = np.zeros(n)
+        known: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+        for h in spans:
+            if h not in known:
+                known[h] = phase(h)
+            step, average = known[h]
+            spent += p @ average * (h / t)
+            p = p @ step @ link                              # after the last phase: unused
+        spent = np.clip(spent, 0.0, None)
+        return {s: float(spent[i]) for s, i in index.items()}
+
+    def _phases(self, t: float) -> tuple[int, float]:
+        """The proof-test intervals that fit into ``t``, and the rest."""
+        phases, rest = divmod(t, self.test_interval)
+        # a remainder that is rounding noise of a whole number of phases
+        if rest > self.test_interval * (1 - 1e-12):
+            phases, rest = phases + 1, 0.0
+        return int(phases), rest
+
+    def _link(self) -> np.ndarray:
+        """The linking matrix of a proof test."""
+        index = {s: i for i, s in enumerate(self.states)}
+        link = np.eye(len(self.states))
+        for a, b in self.tests.items():
+            link[index[a], index[a]] = 0.0
+            link[index[a], index[b]] = 1.0
+        return link
+
 
 # ---------------------------------------------------------------------------
 # Results
 # ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Service:
+    """The service of an application over the mission time
+    (docs/design.md#risk-figure-options): the expected fractions of the
+    mission in which it delivers its full function (``operational``) and a
+    degraded one (``degraded``), and the expected number of safe stops per
+    hour of the mission (``stop_rate``; a stop that a proof test plans is not
+    counted). The rest of the mission it is stopped, in its fail-safe mode or
+    has failed dangerously."""
+    operational: float
+    degraded: float
+    stop_rate: float
+
+
 @dataclass(frozen=True)
 class AppRisk:
     """The risk figure of one application.
@@ -155,13 +231,15 @@ class AppRisk:
     ``unsafe`` is the probability of a dangerous failure by the mission time
     and ``pfh`` that probability per hour; ``safe`` the probability that the
     application is stopped in its safe state at the mission time (without
-    repair: that it has stopped by then).
+    repair: that it has stopped by then). ``service`` is the service measure,
+    if the parameters ask for it.
     """
     application: str
     pfh: float
     unsafe: float
     safe: float
     chain: Chain
+    service: Service | None = None
 
 
 @dataclass(frozen=True)
@@ -213,7 +291,8 @@ def risk(problem: Problem, design: Design, timing: ModeTiming | None = None,
         chain = risk_chain(problem, health, app, rates, late, params)
         dist = chain.distribution(params.mission_time)
         found[app] = AppRisk(app, dist[UNSAFE] / params.mission_time, dist[UNSAFE], dist[SAFE],
-                             chain)
+                             chain, service_measure(health, app, chain, params.mission_time)
+                             if params.service else None)
     return Risk(sum(a.pfh for a in found.values()), found, params.mission_time)
 
 
@@ -259,19 +338,33 @@ def unit_rates(problem: Problem, health: HealthModel) -> dict[str, float]:
                          "which the probability model leaves out")
     out: dict[str, float] = {}
     for u in health.units:
-        slot = platform.slots[min(u.slots)]
-        if granularity == "fcr":
-            template = platform.template(platform.fcrs[slot.fcr].template)
-            rate = template.failure_rate
-            where = f"<fcr_template name={template.name!r}>"
-        else:
-            rate = slot.core_type.failure_rate
-            where = f"<processor model={slot.core_type.model!r}>"
-        if rate is None:
+        part, where = _part(problem, u)
+        if part.failure_rate is None:
             raise InputError(f"platform {platform.name!r}: {where} states no failure_rate, "
                              f"which the risk figure needs for fault unit {u.name!r}")
-        out[u.name] = rate
+        out[u.name] = part.failure_rate
     return out
+
+
+def unit_coverage(problem: Problem, health: HealthModel, params: RiskSpec) -> dict[str, float]:
+    """The coverage of every fault unit: that of its card's template
+    (``fcr``) or its core type (``core``), else the one of ``params``."""
+    out: dict[str, float] = {}
+    for u in health.units:
+        own = None if problem.safety.fault_unit == "node" else _part(problem, u)[0].coverage
+        out[u.name] = params.coverage if own is None else own
+    return out
+
+
+def _part(problem: Problem, u: FaultUnit) -> tuple[FcrTemplate | CoreType, str]:
+    """What a hardware unit is made of, which states its rate and coverage,
+    and how the platform file names it."""
+    platform = problem.platform
+    slot = platform.slots[min(u.slots)]
+    if problem.safety.fault_unit == "fcr":
+        template = platform.template(platform.fcrs[slot.fcr].template)
+        return template, f"<fcr_template name={template.name!r}>"
+    return slot.core_type, f"<processor model={slot.core_type.model!r}>"
 
 
 def drives_output(problem: Problem, health: HealthModel, node: str) -> bool:
@@ -319,6 +412,42 @@ def ccf_groups(problem: Problem, health: HealthModel) -> tuple[frozenset[str], .
     return tuple(frozenset(g) for g in sorted(groups, key=lambda g: min(order[u] for u in g)))
 
 
+def starting(health: HealthModel, app: str, u: FaultUnit) -> frozenset[str]:
+    """The nodes of an application that the reaction to the loss of ``u`` has
+    to start, to restore or to move, each of which can fail to do so
+    (docs/design.md#risk-figure-options): those that fire after the loss and
+    did not before, those whose execution time has another WCET key in the
+    takeover iteration than before, and those that a recovery moves. None for
+    a spare or a channel that has run all along."""
+    def keys(mode: str) -> dict[tuple[str, str | None], str]:
+        return {(n, s.app_scenarios.get(app)): k for s in health.in_mode(mode)
+                for n, k in s.firing.items() if split_node(n)[0] == app}
+
+    before = keys(NOMINAL)
+    found = {n for (n, s), k in keys(f"{TAKEOVER}_{u.name}").items() if before.get((n, s)) != k}
+    found |= {n for n, s in keys(f"{POST}_{u.name}") if (n, s) not in before}
+    moved = health.moves.get(u.name, {})
+    found |= {n for n in health.roles if split_node(n)[0] == app
+              and any(c in moved for c in health.copies.get(n, ()))}
+    return frozenset(found)
+
+
+def service_measure(health: HealthModel, app: str, chain: Chain, mission: float) -> Service:
+    """The service of an application over ``mission`` hours, from the
+    expected time in every state of its chain."""
+    spent = chain.occupancy(mission)
+    full = degraded = stops = 0.0
+    for state, share in spent.items():
+        if state in (SAFE, UNSAFE):
+            continue
+        if health.service(state, app) == DEGRADED:               # a post_<unit> state
+            degraded += share
+        else:
+            full += share
+        stops += share * chain.rate(state, SAFE)
+    return Service(full, degraded, stops)
+
+
 def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[str, float],
                late: Collection[str] = (), params: RiskSpec | None = None) -> Chain:
     """The Markov chain of one application (docs/design.md#risk-figure).
@@ -326,10 +455,13 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
     ``rates`` gives the failure rate per hour of every fault unit, ``late``
     the units on whose loss the application's takeover latency exceeds its
     process safety time, ``params`` the coverage, common-cause factors,
-    repair time and proof-test interval (default: the problem's).
+    repair time, proof-test interval and options (default: the problem's).
     """
     params = params or _params(problem)
-    c, beta, beta_d = params.coverage, params.beta, params.beta_detected
+    beta, beta_d = params.beta, params.beta_detected
+    coverage = unit_coverage(problem, health, params)
+    # where a detected loss leads that ends the function of the application
+    stopped = SAFE if problem.safety.application(app).safe_state else UNSAFE
     units = health.units
     mine = {n for n in health.roles if split_node(n)[0] == app}
     nominal = health.mode_firing(NOMINAL, app)
@@ -342,16 +474,53 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
     groups = ccf_groups(problem, health)
     grouped = set().union(*groups) if groups else set()
 
-    def detected(u: FaultUnit) -> float:
-        return c * rates[u.name] * ((1 - beta_d) if u.name in grouped else 1)
+    sleeps = params.dormancy != 1 or params.dormant_coverage is not None
 
-    def undetected(u: FaultUnit) -> float:
-        return (1 - c) * rates[u.name] * ((1 - beta) if u.name in grouped else 1)
+    def failing(u: FaultUnit, mode: str = NOMINAL, lost: str | None = None
+                ) -> tuple[float, float]:
+        """The rate and the coverage of the failures of ``u`` in a health
+        mode: those of a dormant unit when no node of any application fires
+        on it there. The unit ``lost``, which has failed already, counts as
+        it was built."""
+        rate, c = rates[u.name], coverage[u.name]
+        if sleeps and u.name != lost and not health.held(mode, u):
+            return (params.dormancy * rate,
+                    c if params.dormant_coverage is None else params.dormant_coverage)
+        return rate, c
+
+    def detected(u: FaultUnit, mode: str = NOMINAL) -> float:
+        rate, c = failing(u, mode)
+        return c * rate * ((1 - beta_d) if u.name in grouped else 1)
+
+    def undetected(u: FaultUnit, mode: str = NOMINAL) -> float:
+        rate, c = failing(u, mode)
+        return (1 - c) * rate * ((1 - beta) if u.name in grouped else 1)
+
+    def common(g: frozenset[str], mode: str = NOMINAL, lost: str | None = None
+               ) -> tuple[float, float]:
+        """The rates of the undetected and the detected common-cause failures
+        of a group: the largest over its units."""
+        each = [failing(u, mode, lost) for u in units if u.name in g]
+        return (max(beta * (1 - c) * rate for rate, c in each),
+                max(beta_d * c * rate for rate, c in each))
 
     def survives(u: FaultUnit) -> bool:
         """Whether the application keeps its function after the loss of
         ``u``: it runs, and not in its fail-safe mode."""
         return health.service(f"{POST}_{u.name}", app) not in (None, FAIL_SAFE)
+
+    def needs(u: FaultUnit, failed: FaultUnit) -> bool:
+        """Whether the reaction to the loss of ``u`` puts the output of an
+        actor on ``failed``: after it, a node of an actor that lost a role on
+        ``u`` fires there, in a pattern that does not mask a faulty channel."""
+        hurt = {health.roles[n].actor for n in u.members & mine}
+        after = held(f"{TAKEOVER}_{u.name}", failed) | held(f"{POST}_{u.name}", failed)
+        for n in after:
+            template = _template(problem, health.roles[n].pattern)
+            if health.roles[n].actor in hurt and \
+                    (template is None or template.failure_mode != MASKING):
+                return True
+        return False
 
     out: dict[tuple[str, str], float] = {}
 
@@ -377,45 +546,57 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
         # a detected loss: the reaction of the composition, where a reaction
         # beyond the process safety time is unsafe (also for an application
         # that a takeover on a shared core only delays); a stop or a switch
-        # to the fail-safe mode is safe
+        # to the fail-safe mode is safe, if the application has a safe state.
+        # A reaction in which a node fails to start is unsafe too.
         if u.name in late:
             add(NOMINAL, UNSAFE, detected(u))
-        elif not survives(u):
-            add(NOMINAL, SAFE, detected(u))
-        elif hit:
-            add(NOMINAL, enter_post(u), detected(u))
+        elif hit or not survives(u):
+            starts = (1 - params.startup_failure) ** len(starting(health, app, u)) \
+                if params.startup_failure > 0 else 1.0
+            add(NOMINAL, enter_post(u) if survives(u) else stopped, starts * detected(u))
+            add(NOMINAL, UNSAFE, (1 - starts) * detected(u))
         if not hit:
             continue
         # an undetected failure
         if any(drives_output(problem, health, n) for n in u.members & nominal):
             add(NOMINAL, UNSAFE, undetected(u))
         else:
-            latent = f"{LATENT}_{u.name}"
-            first[latent] = (u, NOMINAL)
-            if params.proof_test_interval is not None:
-                # a proof test finds the failure and the reaction to the
-                # loss follows; a planned switch is not a takeover under
-                # demand, so the process safety time does not apply
-                tests[latent] = enter_post(u) if survives(u) else SAFE
-            add(NOMINAL, latent, undetected(u))
+            tested = params.proof_test_interval is not None
+            findable = params.proof_test_coverage if tested else 1.0
+            if findable > 0:
+                latent = f"{LATENT}_{u.name}"
+                first[latent] = (u, NOMINAL)
+                if tested:
+                    # a proof test finds the failure and the reaction to the
+                    # loss follows; a planned switch is not a takeover under
+                    # demand, so the process safety time does not apply, and a
+                    # planned stop is safe
+                    tests[latent] = enter_post(u) if survives(u) else SAFE
+                add(NOMINAL, latent, findable * undetected(u))
+            if findable < 1:                              # no proof test finds the rest
+                hidden = f"{HIDDEN}_{u.name}"
+                first[hidden] = (u, NOMINAL)
+                add(NOMINAL, hidden, (1 - findable) * undetected(u))
     for g in groups:
-        rate = max(rates[name] for name in g)
         if any(u.members & nominal for u in units if u.name in g):
-            add(NOMINAL, UNSAFE, beta * (1 - c) * rate)
-            add(NOMINAL, SAFE, beta_d * c * rate)
+            missed, found = common(g)
+            add(NOMINAL, UNSAFE, missed)
+            add(NOMINAL, stopped, found)
 
     # a second failure: detected, the application stops; undetected, unsafe
     for state, (lost, mode) in first.items():
+        silent = not state.startswith(f"{POST}_")
         holding = {w.name for w in units if w.name != lost.name and held(mode, w)}
         for w in units:
             if w.name in holding:
-                add(state, SAFE, detected(w))
-                add(state, UNSAFE, undetected(w))
+                onto_failed = silent and params.failed_spare == UNSAFE and needs(w, lost)
+                add(state, UNSAFE if onto_failed else stopped, detected(w, mode))
+                add(state, UNSAFE, undetected(w, mode))
         for g in groups:
-            rate = max(rates[name] for name in g)
             if g & holding:
-                add(state, UNSAFE, beta * (1 - c) * rate)
-                add(state, SAFE, beta_d * c * rate)
+                missed, found = common(g, mode, lost.name)
+                add(state, UNSAFE, missed)
+                add(state, stopped, found)
 
     if params.repair_time is not None:
         for state in first:

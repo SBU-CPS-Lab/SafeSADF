@@ -369,6 +369,24 @@ dangerous failure by the mission time, `safe`, and the `chain` itself
 (`chain.rate(a, b)`, `chain.distribution(t)`). A problem without failure
 rates or without `<risk>` raises an `InputError` that names what is missing.
 
+The safety specification can state options that refine the figure: a lower
+failure rate for spares that are off, takeovers that fail to start, a coverage
+per card or core type, imperfect proof tests, an application that is not safe
+when it stops, and a measure of the service
+([inputs.md](inputs.md#options-of-the-risk-figure)). `chain_options.yaml` is
+the same problem with all of them (illustrative values):
+
+```python
+problem = load_problem("data/risk/chain_options.yaml")
+cores = {s: CoreConfig("default", 2) for s in base}
+design = Design(patterns, cores, scenario_orders(health, base), problem=problem.name)
+r = risk(problem, design)
+# r.pfh == 1.311e-06 per hour; the states now include 'hidden_f2'
+# r.applications["chain"].service == Service(operational=0.9414..., degraded=0.0, stop_rate=0.0)
+```
+
+`safesadf analyse` and the checker print the service in a line of its own.
+
 ### Decoding a genome
 
 A `Decoder` turns genomes, vectors of random keys in [0, 1], into designs

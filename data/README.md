@@ -44,6 +44,8 @@ parameters of the risk figure and a process safety time
 so in the file; the failure rates, coverage, common-cause factors, repair
 time and proof-test interval are values of the parameter columns of
 IEC 61508-6:2010, Tables B.10 to B.13, not data of real hardware.
+`chain_options.yaml` adds the options of the risk figure
+(docs/inputs.md#options-of-the-risk-figure), illustrative too.
 
 `recovery/` is SafeSADF's own: the reference chain with a state size per actor
 and the loss reaction `recover` for all of them (docs/inputs.md#recovery), on

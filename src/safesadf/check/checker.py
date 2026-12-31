@@ -1290,6 +1290,7 @@ class _Run:
         said = "" if ev is None else \
             ", as reported" if claim is not None else ", not reported in the evaluation file"
         found: dict[str, riskfig.AppFigure] = {}
+        services: dict[str, dict[str, object]] = {}
         for app in (a.name for a in p.apps):
             pst = p.pst.get(app)
             if pst is not None and app not in self.timed:
@@ -1313,24 +1314,39 @@ class _Run:
                     if not _agrees(claimed[key], exact, floor):
                         bad.append(f"the evaluation reports {key} {claimed[key]!r}, the checker "
                                    f"computes {float(exact):.10g}")
+            more: dict[str, object] = {}
+            if claimed is not None:
+                bad.extend(self._service(claim.service.get(app), fig.service))
+            if fig.service is not None:
+                s = fig.service
+                more = {"service": {"operational": float(s.operational),
+                                    "degraded": float(s.degraded),
+                                    "stop_rate": float(s.stop_rate),
+                                    "error_bound": float(s.bound)}}
+            services[app] = more
             self.add("risk", not bad, app,
                      "; ".join(bad) if bad else
                      f"PFH {float(fig.pfh):.6g} per hour over {float(hours):g} h (unsafe "
                      f"{float(fig.unsafe):.6g}, safe {float(fig.safe):.6g} at the mission time, "
                      f"each within {float(fig.bound):.1e}); {len(fig.chain.states)} states"
                      + (f", detected losses of {sorted(late)} beyond the process safety time "
-                        f"{pst}" if late else "") + said,
+                        f"{pst}" if late else "")
+                     + (f"; operational {float(fig.service.operational):.6g} and degraded "
+                        f"{float(fig.service.degraded):.6g} of the mission, "
+                        f"{float(fig.service.stop_rate):.6g} safe stops per hour"
+                        if fig.service is not None else "") + said,
                      computed=True, pfh=float(fig.pfh), unsafe=float(fig.unsafe),
                      safe=float(fig.safe), error_bound=float(fig.bound), late=sorted(late),
                      pst=pst, states=list(fig.chain.states), transitions=len(fig.chain.rates),
                      groups=[sorted(g) for g in groups],
-                     rates={u: str(r) for u, r in rates.items()},
+                     rates={u: str(r) for u, r in rates.items()}, **more,
                      **({"claimed": dict(claimed) if claimed is not None else None}
                         if claim is not None else {}))
         figures: dict[str, object] = {
             "pfh": None, "mission_time": float(hours),
             "applications": {a: {"pfh": float(f.pfh), "unsafe": float(f.unsafe),
-                                 "safe": float(f.safe), "error_bound": float(f.bound)}
+                                 "safe": float(f.safe), "error_bound": float(f.bound),
+                                 **services[a]}
                              for a, f in found.items()}}
         if len(found) < len(p.apps):
             self.add("risk", False, "design", "not computed: the figure of some application could "
@@ -1360,6 +1376,24 @@ class _Run:
                         if claim is not None else {}))
             figures["pfh"] = float(total)
         self.figures["risk"] = figures
+
+
+    @staticmethod
+    def _service(claimed: Mapping[str, float] | None,
+                 mine: riskfig.ServiceFigure | None) -> list[str]:
+        """What is wrong with the service measure that the evaluation file
+        reports for an application."""
+        if mine is None:
+            return [] if claimed is None else \
+                ["the evaluation reports a service measure, which the problem does not ask for"]
+        if claimed is None:
+            return ["the evaluation reports no service measure"]
+        return [f"the evaluation reports {key} {claimed[key]!r}, the checker computes "
+                f"{float(exact):.10g}"
+                for key, exact, bound in (("operational", mine.operational, mine.bound),
+                                          ("degraded", mine.degraded, mine.bound),
+                                          ("stop_rate", mine.stop_rate, mine.stop_bound))
+                if not _agrees(claimed[key], exact, RISK_ABS_TOL + bound)]
 
 
 def _agrees(claimed: float, exact: Decimal, floor: Decimal) -> bool:

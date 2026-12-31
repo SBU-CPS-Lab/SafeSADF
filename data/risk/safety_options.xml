@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- As safety.xml, with the options of the risk figure
+     (docs/design.md#risk-figure-options). Every value is illustrative; the
+     proof-test coverage of 90 % is the one of the example in IEC 61508-6:2010,
+     Table B.9.
+
+     The spare is off until the takeover: its card then fails at a tenth of its
+     rate, and only 60 % of those failures are detected. A spare fails to start
+     in one takeover out of a hundred. The application has no safe stopped
+     state: losing its function is a dangerous failure. -->
+<safety fault_model="random_hw" fault_unit="fcr">
+  <default sil="0"/>
+  <actor name="P" sil="2"/>
+  <risk coverage="0.9" beta="0.02" beta_detected="0.01" mission_time="87600"
+        repair_time="8" proof_test_interval="8760"
+        dormancy="0.1" dormant_coverage="0.6" startup_failure="0.01"
+        proof_test_coverage="0.9" failed_spare="unsafe" service="true"/>
+  <application name="chain" safe_state="false"/>
+</safety>

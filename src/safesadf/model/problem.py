@@ -232,6 +232,11 @@ class Problem:
             if key not in actors and key not in qualified:
                 raise InputError(f"{self._src('safety')}: names actor {key!r}, which is in no "
                                  f"application. Known actors: {sorted(actors)}")
+        have = [g.name for g in self.applications]
+        for name in sorted(self.safety.applications):
+            if name not in have:
+                raise InputError(f"{self._src('safety')}: names application {name!r}, which the "
+                                 f"problem does not have. Its applications: {sorted(have)}")
         if self.cost_model is not None and self.safety.cost_profile is not None \
                 and self.safety.cost_profile not in self.cost_model.profiles:
             raise InputError(f"{self._src('safety')}: cost_profile={self.safety.cost_profile!r} "

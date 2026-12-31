@@ -126,7 +126,8 @@ class ScenarioApp:
 @dataclass(frozen=True)
 class CoreType:
     """``modes`` maps a mode to the price of a core in it; ``rate`` is the
-    dangerous failure rate of one core per hour (``None``: not stated)."""
+    dangerous failure rate of one core per hour and ``coverage`` the
+    probability that such a failure is detected (``None``: not stated)."""
     model: str
     modes: Mapping[str, int]
     max_sil: int
@@ -134,6 +135,7 @@ class CoreType:
     partitionable: bool
     partition_cost: int
     rate: Fraction | None = None
+    coverage: Fraction | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "modes", MappingProxyType(dict(self.modes)))
@@ -150,12 +152,14 @@ class Slot:
 
 @dataclass(frozen=True)
 class Platform:
-    """``cards`` holds the price and ``card_rates`` the dangerous failure rate
-    per hour (``None``: not stated) of every candidate card."""
+    """``cards`` holds the price, ``card_rates`` the dangerous failure rate per
+    hour and ``card_coverages`` the coverage (``None``: not stated) of every
+    candidate card."""
     name: str
     slots: tuple[Slot, ...]
     cards: tuple[int, ...]
     card_rates: tuple[Fraction | None, ...] = ()
+    card_coverages: tuple[Fraction | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -178,13 +182,25 @@ class Wcet:
 class Risk:
     """The parameters of the risk figure (``<risk>``), exact: the coverage,
     the common-cause factors of undetected and detected failures, the mission
-    time, and the optional repair time and proof-test interval, in hours."""
+    time, and the optional repair time and proof-test interval, in hours.
+    The rest are its options (docs/design.md#risk-figure-options): the factor
+    on the rate of a dormant unit and its coverage (``None``: the unit's
+    own), the probability that a node fails to start, the share of the
+    undetected failures that a proof test can find, whether a takeover onto a
+    unit that failed silently is dangerous, and whether the service measure is
+    asked for."""
     coverage: Fraction
     beta: Fraction
     beta_detected: Fraction
     mission: Fraction
     repair: Fraction | None = None
     interval: Fraction | None = None
+    dormancy: Fraction = Fraction(1)
+    dormant_coverage: Fraction | None = None
+    startup: Fraction = Fraction(0)
+    findable: Fraction = Fraction(1)
+    spare_unsafe: bool = False
+    service: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,7 +210,9 @@ class Safety:
     ``drop`` or ``recover``, with ``default_loss`` for the others; ``risk``
     holds the parameters of the risk figure, if the file states them.
     ``migration`` is the delay of a node that recovers on another core:
-    (restart, time per unit of state size)."""
+    (restart, time per unit of state size). ``no_safe_state`` holds the
+    applications for which a stop is a dangerous failure, ``described`` every
+    application that the file has an entry for."""
     fault_model: str = "random_hw"
     profile: str | None = None
     promotion: bool = True
@@ -205,6 +223,8 @@ class Safety:
     loss: Mapping[str, str] = field(default_factory=dict)
     risk: Risk | None = None
     migration: tuple[int, Fraction] | None = None
+    no_safe_state: frozenset[str] = frozenset()
+    described: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sil", MappingProxyType(dict(self.sil)))
@@ -378,6 +398,12 @@ class _Xml:
                                                         "app_name", "level") if k in el.attrib),
                      "")
         return CheckInputError(self.path, message, f"<{el.tag}{' ' + ident if ident else ''}>")
+
+    def closed(self, el: ET.Element, *attrs: str) -> None:
+        """The element has no attribute besides ``attrs``."""
+        others = sorted(set(el.attrib) - set(attrs))
+        if others:
+            raise self.fail(el, f"unknown attribute {others[0]!r}")
 
     def text(self, el: ET.Element, attr: str, default: object = _REQUIRED) -> str:
         if attr in el.attrib:
@@ -599,7 +625,7 @@ def read_platform(path: str) -> Platform:
             (x.int(m, "mem", 0, low=0) for m in p.findall("mode")), default=0)
         ct = CoreType(x.text(p, "model"), modes or {DEFAULT: 0}, x.int(p, "max_sil", 4, 0, 4), mem,
                       x.bool(p, "partitionable", False), x.int(p, "partition_cost", 0, low=0),
-                      x.number(p, "failure_rate", None))
+                      x.number(p, "failure_rate", None), x.number(p, "coverage", None, high=1))
         if seen.setdefault(ct.model, ct) != ct:
             raise x.fail(p, "this model was declared before with other attributes")
         return ct
@@ -607,14 +633,17 @@ def read_platform(path: str) -> Platform:
     slots: list[Slot] = []
     cards: list[int] = []
     rates: list[Fraction | None] = []
+    coverages: list[Fraction | None] = []
     if x.root.find("fcr_template") is not None:
         for t in x.root.findall("fcr_template"):
             content = [(core(p), x.int(p, "count", 1, low=1)) for p in t.findall("processor")]
             price = x.int(t, "monetary", 0, low=0)
             rate = x.number(t, "failure_rate", None)
+            coverage = x.number(t, "coverage", None, high=1)
             for _ in range(x.int(t, "max_instances", 1, low=1)):
                 cards.append(price)
                 rates.append(rate)
+                coverages.append(coverage)
                 for ct, count in content:
                     for _ in range(count):
                         slots.append(Slot(len(slots), ct, len(cards) - 1))
@@ -626,10 +655,12 @@ def read_platform(path: str) -> Platform:
             for _ in range(x.int(p, "number", 1, low=1)):
                 cards.append(0)
                 rates.append(ct.rate)
+                coverages.append(ct.coverage)
                 slots.append(Slot(len(slots), ct, len(cards) - 1))
     if not slots:
         raise CheckInputError(path, "the platform has no core")
-    return Platform(x.root.get("name", "platform"), tuple(slots), tuple(cards), tuple(rates))
+    return Platform(x.root.get("name", "platform"), tuple(slots), tuple(cards), tuple(rates),
+                    tuple(coverages))
 
 
 def read_wcet(path: str) -> Wcet:
@@ -728,14 +759,36 @@ def read_safety(path: str) -> Safety:
     risk = None
     if elements:
         r = elements[0]
+        x.closed(r, "coverage", "beta", "beta_detected", "mission_time", "repair_time",
+                 "proof_test_interval", "dormancy", "dormant_coverage", "startup_failure",
+                 "proof_test_coverage", "failed_spare", "service")
+        spare = x.text(r, "failed_spare", "safe")
+        if spare not in ("safe", "unsafe"):
+            raise x.fail(r, f"failed_spare={spare!r} is neither 'safe' nor 'unsafe'")
         beta = x.number(r, "beta", high=1)
         risk = Risk(x.number(r, "coverage", high=1), beta, x.number(r, "beta_detected", beta, high=1),
                     x.number(r, "mission_time", positive=True),
                     x.number(r, "repair_time", None, positive=True),
-                    x.number(r, "proof_test_interval", None, positive=True))
+                    x.number(r, "proof_test_interval", None, positive=True),
+                    x.number(r, "dormancy", Fraction(1), high=1),
+                    x.number(r, "dormant_coverage", None, high=1),
+                    x.number(r, "startup_failure", Fraction(0), high=1),
+                    x.number(r, "proof_test_coverage", Fraction(1), high=1),
+                    spare == "unsafe", x.bool(r, "service", False))
+    described: set[str] = set()
+    restless: set[str] = set()
+    for a in x.root.findall("application"):
+        x.closed(a, "name", "safe_state")
+        name = x.text(a, "name")
+        if name in described:
+            raise x.fail(a, "a second entry for this application")
+        described.add(name)
+        if not x.bool(a, "safe_state", True):
+            restless.add(name)
     return Safety(fault_model, x.root.get("cost_profile"), x.bool(x.root, "allow_promotion", True),
                   x.int(default, "sil", 0, 0, 4) if default is not None else 0, sil,
-                  unit, fallback, losses, risk, migration)
+                  unit, fallback, losses, risk, migration, frozenset(restless),
+                  frozenset(described))
 
 
 def read_costs(path: str) -> CostModel:
@@ -940,6 +993,11 @@ def read_problem(path: str | Path) -> Problem:
         raise CheckInputError(path, "'name' must be a string")
     bounds, mode_bounds, pst = (read_constraints(file("constraints", spec["constraints"]))
                                 if "constraints" in spec else ({}, {}, {}))
+    safety = read_safety(file("safety", spec["safety"])) if "safety" in spec else Safety()
+    strangers = sorted(safety.described - {a.name for a in apps})
+    if strangers:
+        raise CheckInputError(str(base / spec["safety"]),
+                              f"names applications {strangers}, which the problem does not have")
     return Problem(
         mode_bounds=mode_bounds,
         pst=pst,
@@ -948,6 +1006,6 @@ def read_problem(path: str | Path) -> Problem:
         platform=read_platform(file("platform", spec["platform"])),
         wcet=read_wcet(file("wcet", spec["wcet"])),
         bounds=bounds,
-        safety=read_safety(file("safety", spec["safety"])) if "safety" in spec else Safety(),
+        safety=safety,
         costs=read_costs(file("cost_model", spec["cost_model"])) if "cost_model" in spec else None,
         catalogue=read_catalogue(file("patterns", spec["patterns"])) if "patterns" in spec else None)

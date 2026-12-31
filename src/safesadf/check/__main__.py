@@ -38,6 +38,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"risk: PFH {risk['pfh']:.6g} per hour over {risk['mission_time']:g} h ("
                   + ", ".join(f"{a} {x['pfh']:.6g}" for a, x in risk["applications"].items())
                   + ")")
+            for a, x in risk["applications"].items():
+                if "service" in x:
+                    s = x["service"]
+                    print(f"service {a}: operational {s['operational']:.6g}, degraded "
+                          f"{s['degraded']:.6g} of the mission; safe stops {s['stop_rate']:.6g} "
+                          f"per hour")
         for r in report.failed():
             print(f"FAIL {r.kind} {r.subject}: {r.detail}")
     failed = len(report.failed())

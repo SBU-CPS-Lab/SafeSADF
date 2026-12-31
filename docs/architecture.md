@@ -195,14 +195,19 @@ Analysis.worst_period, .feasible, .to_dict(), .to_json(), .save(path)   # the ev
 # evaluate/risk.py (docs/design.md#risk-figure)
 risk(problem, design, timing: ModeTiming | None = None, backend=None, superposition=None)
     -> Risk(pfh, applications: {app: AppRisk}, mission_time)     # raises InputError
-AppRisk(application, pfh, unsafe, safe, chain: Chain)             # unsafe, safe: at mission time
+AppRisk(application, pfh, unsafe, safe, chain: Chain,             # unsafe, safe: at mission time
+        service: Service(operational, degraded, stop_rate) | None)
 risk_chain(problem, health, app, rates: {unit: float}, late=(), params: RiskSpec | None = None)
     -> Chain(states, rates: {(from, to): float}, initial, tests: {state: state}, test_interval)
-Chain.rate(a, b), .generator(), .distribution(t) -> {state: probability}
+Chain.rate(a, b), .generator(), .distribution(t) -> {state: probability},
+     .occupancy(t) -> {state: expected fraction of the time}
 risk_obstacle(problem) -> str | None                      # why the figure is undefined for the problem
 unit_rates(problem, health) -> {unit: float}; ccf_groups(problem, health) -> (frozenset, ...)
 drives_output(problem, health, app.node) -> bool
-# states: nominal, post_<unit>, latent_<unit>, safe, unsafe
+unit_coverage(problem, health, params) -> {unit: float}
+starting(health, app, unit) -> {app.node}                 # what the reaction to a loss must start
+service_measure(health, app, chain, mission) -> Service
+# states: nominal, post_<unit>, latent_<unit>, hidden_<unit>, safe, unsafe
 
 # evaluate/cost.py
 Costs(hardware, development, partitioning, patterns, promotion).total
@@ -265,8 +270,11 @@ ccf_groups(problem, composition) -> (frozenset[unit], ...)
 chain(problem, composition, app, rates, groups, late, risk) -> Chain(states, rates: {(a, b): Fraction},
                                                                      tests: {state: state})
 solve(chain, mission, interval=None) -> Solution(probability: {state: Decimal}, bound: Decimal)
+time_spent(chain, mission, interval=None) -> Solution     # the expected fraction of the mission
+beginning(composition, app, unit) -> {(app, node)}        # what the reaction to a loss must start
+leans_on(problem, composition, app, unit, failed) -> bool
 app_figure(problem, composition, app, rates, groups, late) -> AppFigure(application, pfh, unsafe,
-                                                                         safe, bound, chain, late)
+    safe, bound, chain, late, service: ServiceFigure | None)
 
 # design.py (imports nothing from the package; a malformed design raises DesignError)
 DesignMismatch(ValueError)                                       # a design that does not fit its problem
@@ -291,13 +299,18 @@ Problem.required_sil(app, actor), .period_bound(app, mode="nominal"), .loss_reac
 # applications: SdfGraph or ScenarioApplication (an SDF3 file of type "fsmsadf")
 SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}, .sinks -> (actor, ...)
 Platform(name, templates, fcrs, slots, core_types, bus)       # slots: one per candidate core
-Platform.template(name) -> FcrTemplate(..., failure_rate); CoreType(..., failure_rate)
+Platform.template(name) -> FcrTemplate(..., failure_rate, coverage);
+CoreType(..., failure_rate, coverage)
 WcetTable.get(task_type, core_type, mode) -> int | None       # None: the binding is forbidden
-SafetySpec(..., risk: RiskSpec | None, recovery: RecoverySpec | None), CostModel, CostProfile,
-DesignConstraints                                             # docs/inputs.md
+SafetySpec(..., risk: RiskSpec | None, recovery: RecoverySpec | None,
+           applications: {app: ApplicationSpec}).application(app) -> ApplicationSpec
+ApplicationSpec(safe_state=True)
+CostModel, CostProfile, DesignConstraints                     # docs/inputs.md
 RecoverySpec(restart: int, transfer: Fraction).delay(state_size) -> int
 RiskSpec(coverage, beta, mission_time, beta_detected=beta, repair_time=None,
-         proof_test_interval=None)                            # hours
+         proof_test_interval=None,                            # hours
+         dormancy=1.0, dormant_coverage=None, startup_failure=0.0, proof_test_coverage=1.0,
+         failed_spare="safe", service=False)                  # docs/design.md#risk-figure-options
 
 # model/catalogue.py
 load_catalogue(path) -> Catalogue(patterns, path); Catalogue.ids, .pattern(id)

@@ -51,6 +51,7 @@ Contents
   - [Analysis of a design](#analysis-of-a-design)
   - [Costs and memory of a recovery](#costs-and-memory-of-a-recovery)
   - [Risk figure](#risk-figure)
+  - [Risk figure options](#risk-figure-options)
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
   - [Genome](#genome)
@@ -1726,7 +1727,8 @@ dangerous failure.
   dangerous (B.3.3.2.2). It is optimistic where the reaction would switch
   to a channel with a latent failure. An example is a hot duplex whose
   spare failed silently, followed by a detected loss of the primary. That
-  case is of second order, about (1 − c)·c·λ²·T²/2.
+  case is of second order, about (1 − c)·c·λ²·T²/2. The option `failed_spare`
+  counts it as dangerous ([Risk figure options](#risk-figure-options)).
 - **Common cause.** Common-cause failures follow the β-factor model
   (IEC 61508-6, Annex D).
   - *Groups.* For every actor with at least two identical channels (the
@@ -1817,14 +1819,11 @@ dangerous failure.
 
 **Not modelled.**
 
-- *Coverage.* One coverage for every unit, as IEC's DC (B.3.1 assumes equal
-  DC per channel). A checker that raises the coverage of its doer, or a
-  coverage per pattern, is open.
+- *Coverage.* A coverage belongs to a unit, not to a pattern: a checker that
+  raises the coverage of its doer is open.
 - *Failures.* Failures are permanent losses of hardware. Per-execution
   failures (the transient error that a recovery block's acceptance test
   rejects) and systematic faults are outside the chain.
-- *Dormant spares.* A spare that does not run fails at the full rate of its
-  unit.
 - *Separate chains.* The chains of the applications are separate. The loss
   of a unit that another application uses changes this application's chain
   only through the latency, not through its later states.
@@ -1832,7 +1831,127 @@ dangerous failure.
   and the checker recomputes it. It can be an objective of the search
   ([Algorithm and objectives](#algorithm-and-objectives)); the static
   evaluator does not compute it. It is not compared with SIL
-  bands. A spurious stop (the cost of `safe`) has no figure.
+  bands.
+
+### Risk figure options
+
+*Implemented* (`evaluate/risk.py`, `risk_chain`, `service_measure`). The rules
+of [Risk figure](#risk-figure) have one coverage, treat a spare that is off
+like one that runs, assume that every takeover starts and every proof test
+finds every failure, and count every stop as safe. The options replace these
+assumptions one by one. Each has a default that leaves the figure as it is
+without it, to the last digit. The inputs are listed in
+[inputs.md](inputs.md#options-of-the-risk-figure).
+
+- **Dormancy** (`dormancy` α, default 1). A unit is dormant in a health mode
+  when no node of any application fires on it there. A dormant unit fails at
+  α·λ_u. This is the dormancy factor of standby redundancy: α = 1 is a hot
+  spare, α = 0 a spare that cannot fail before it is used. Three points:
+  - A warm spare fires (its idle state is an execution with a WCET key of its
+    own), so it is not dormant. One factor cannot describe both the cold and
+    the warm arrangement.
+  - Dormancy ends with the takeover: in `post_<u>` the spare fires and fails
+    at λ_u.
+  - The failed unit itself counts with λ_u where a common-cause rate takes
+    the largest rate of its group.
+- **Failed start** (`startup_failure` q, default 0). A detected loss starts a
+  reaction. With n nodes that must start, the reaction succeeds with
+  probability (1 − q)^n. Otherwise the chain goes to `unsafe`: no correct
+  output follows the loss, and no further reaction exists whose latency
+  could be compared with the process safety time. The n nodes are those of
+  the application that
+  - fire after the loss and did not fire before (a cold spare),
+  - take another WCET key in the takeover iteration than before (a warm spare
+    that restores its state), or
+  - move to another core in a [recovery](#recovery-bindings).
+
+  A spare or a channel that has run all along starts nothing (n = 0), and the
+  cold dual 2-of-2 pair starts two channels. The switch after a proof test is
+  planned; it does not fail. One q holds for all patterns.
+- **Coverage per unit** (`coverage` on a card template or a core type;
+  `dormant_coverage`). A unit's own coverage replaces the one of `<risk>`.
+  `dormant_coverage` replaces both while the unit is dormant: on a unit where
+  nothing runs, there is no output to compare. The common-cause rates of a
+  group become the largest β·(1 − c_u)·λ_u and the largest β_D·c_u·λ_u of its
+  units, which may be different units.
+- **Coverage of the proof test** (`proof_test_coverage` θ, default 1). A
+  proof test finds the fraction θ of the undetected failures. The others
+  "remain for the life of the equipment" (IEC 61508-6, B.3.2.5). It is a
+  property of the failure, not of the test: with probability 1 − θ, an
+  undetected failure of u leads to the state `hidden_<u>` instead of
+  `latent_<u>`. It behaves like `latent_<u>`, but no test empties it. The
+  other reading, a chance θ at every test, would find nearly every failure
+  after a few tests, which is optimistic.
+- **Takeover onto a failed spare** (`failed_spare`, default `safe`). When a
+  unit has failed silently and another one is then lost, the chain goes to
+  `safe` ([Second failure](#risk-figure)). With `unsafe`, it goes to `unsafe`
+  if the reaction relies on the failed unit: an actor that loses a role with
+  the second unit has a node that fires on the failed one after the loss, and
+  its pattern does not mask a faulty channel. Two channels of a majority that
+  remain are compared, so the wrong one is noticed; that case stays `safe`.
+  It is the certain case of a failed start.
+- **Applications without a safe state** (`<application safe_state="false">`).
+  An aircraft in flight is not safe when its controller stops. For such an
+  application every detected loss that ends its function, and the switch to a
+  fail-safe mode, leads to `unsafe`: first and second failures and common
+  causes alike. Only the stop that follows a proof test stays `safe`, because
+  it is planned.
+- **Service** (`service`, default off). `safe` hides a cost: a design that
+  stops at every failure has a low PFH and is of little use. The service
+  measure states it per application, over the mission time:
+  - `operational`, the expected fraction of the mission at full function: the
+    time in `nominal`, `latent_<u>`, `hidden_<u>` and those `post_<u>` whose
+    service is not degraded;
+  - `degraded`, the expected fraction at degraded service;
+  - `stop_rate`, the expected number of safe stops per hour. A stop that a
+    proof test plans is not counted.
+
+  It is off by default so that evaluation files without it stay as they are.
+  It is not an objective of the search. The evaluator integrates the
+  transient distribution with a matrix exponential of twice the size, per
+  proof-test interval.
+
+**What they do** to the cold duplex of `data/risk` (illustrative inputs,
+PFH per hour, one option at a time):
+
+| Option | with a safe state | without |
+|---|---|---|
+| none | 5.369E-07 | 4.364E-06 |
+| `dormancy="0.1"` | 5.370E-07 | 1.398E-06 |
+| `dormancy="0"` | 5.370E-07 | 9.987E-07 |
+| `dormant_coverage="0.6"` | 5.652E-07 | 3.415E-06 |
+| `startup_failure="0.01"` | 5.792E-07 | 4.392E-06 |
+| `startup_failure="0.1"` | 9.524E-07 | 4.634E-06 |
+| `proof_test_coverage="0.9"` | 5.369E-07 | 4.364E-06 |
+| `failed_spare="unsafe"` | 5.459E-07 | 4.364E-06 |
+
+- *Dormancy matters only without a safe state.* With one, the loss of the
+  spare is a safe stop, and a stop costs nothing in PFH. The figure cannot
+  credit a cold spare there, whatever α is.
+- *The proof-test coverage needs a second channel that counts.* In the cold
+  duplex a spare that failed silently leads to a safe stop in any case. For
+  the triple modular redundancy on the same cards, the PFH rises from
+  6.602E-08 to 7.008E-08 with θ = 0.9 and to 1.056E-07 with θ = 0, the value
+  without proof tests.
+
+**Validation** (`tests/test_risk_extensions.py`). Each closed form below is
+met by the evaluator within a relative 1E-09 and by the checker within 1E-12:
+
+- *Standby pair* (dormancy, failed start, `dormant_coverage`):
+  F(T) = 1 − e^{−λT}·[1 + (1 − q)·(1 − e^{−αλT})/α], the hot pair for α = 1
+  and the textbook cold standby 1 − e^{−λT}·(1 + λT) in the limit α → 0,
+  q = 0.
+- *Series system* (coverage per unit):
+  F(T) = (Σ (1 − c_u)·λ_u / Λ)·(1 − e^{−ΛT}) with Λ = Σ λ_u.
+- *Imperfect proof test:* the cold duplex with undetected failures only,
+  F(K·T1) = Σ_{k<K} e^{−λ₁kT1}·(1 − e^{−λ₁T1})·[1 − θ·(1 − e^{−λ₂kT1})].
+  Besides, a 1oo2 group agrees within 2 % with IEC's first-order PFH formula
+  (B.3.3.2.2) with the channel down time of B.3.2.5, for rare failures.
+- *No safe state:* 1 − e^{−λT} for one channel and 1 − (3R² − 2R³) for triple
+  modular redundancy, whatever the coverage.
+- *Service:* a repairable unit is up for the fraction
+  μ/(λ+μ) + λ·(1 − e^{−(λ+μ)T})/((λ+μ)²·T) of the mission and stops λ times
+  that often per hour. Without repair, `stop_rate` is P(safe)/T.
 
 ### Cost terms and SIL provisioning
 
@@ -2862,6 +2981,11 @@ loads none.
     fractions of their decimal text.
   - *States.* They are found by a breadth-first search over the documented
     events from `nominal`.
+  - *Options.* The nodes that a reaction starts are counted copy by copy,
+    against the nominal scenario with the same scenario of the application,
+    and a reaction that relies on a failed unit is found from the copies that
+    fire there and their slots
+    ([Risk figure options](#risk-figure-options)).
   - *Solution.* The evaluator uses a matrix exponential in floating point;
     the checker uses uniformisation. It solves e^{Qt} = Σ_k Poisson(k; Λt)·P^k,
     with P = I + Q/Λ and Λ the largest exit rate, in 50-digit decimal
@@ -2873,6 +2997,12 @@ loads none.
     checker states an absolute bound on every probability: the mass left
     out plus the rounding, below 1E-30 on every problem of the tests. A
     chain of 3 to 10 states takes 1 to 20 ms.
+  - *Service.* The time in every state comes from the integral of the same
+    series, ∫₀ʰ e^{Qs} ds = (1/Λ)·Σ_j Poisson(j; Λh)·(P⁰ + … + P^{j−1}), not
+    from the evaluator's larger matrix exponential. It has a bound too: the
+    terms left out after j = k are at most h·P(N ≥ k). A reported service
+    must agree as a probability does. A service that the problem does not ask
+    for, or that is missing although it does, fails the record.
   - *Agreement.* On the problems of the tests, the evaluator's figures agree
     with the checker's within 4.2E-13 relative. A reported figure must agree
     within a relative 1E-9, or an absolute 1E-15 on a probability (divided
@@ -3001,6 +3131,16 @@ loads none.
   1oo1, a stiff repairable pair over 11,000 expected repairs, and proof
   tests.
 
+`tests/test_risk_extensions.py` covers the options of the risk figure:
+
+- *Hand values.* The checker meets each closed form of
+  [Risk figure options](#risk-figure-options) within a relative 1E-12.
+- *Agreement.* With every option on, it agrees with the evaluator on the case
+  study, every record and variant of the library, designs that recover on
+  another card, and random designs of two applications.
+- *Mutations.* An evaluation made with another value of an option, or with a
+  misreported service, fails the `risk` record and no other.
+
 ---
 
 ## Reuse from SafeDSE
@@ -3048,10 +3188,13 @@ reason as above.
   that changes its rates between scenarios are carried over by name; a
   multi-rate switch with tokens in transit is approximated
   ([Applications with scenarios](#applications-with-scenarios)).
-- The risk figure has one coverage for every unit. It leaves out
-  per-execution and systematic failures and the dormancy of cold spares. It
-  counts a detected second failure as safe even where the reaction switches
-  to a channel with a latent failure ([Risk figure](#risk-figure)).
+- The risk figure leaves out per-execution and systematic failures
+  ([Risk figure](#risk-figure)). A coverage belongs to a card or a core type,
+  not to a pattern, and one start-up failure probability and one dormancy
+  factor hold for all patterns. Unless its options are used, it ignores the
+  dormancy of cold spares, assumes that takeovers start and proof tests find
+  every failure, and counts a stop as safe
+  ([Risk figure options](#risk-figure-options)).
 - The takeover latency assumes fail-silent failures detected by timeout at
   the WCET, and stops at the first post-fault iteration
   ([Takeover latency](#takeover-latency)).
