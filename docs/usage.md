@@ -387,6 +387,12 @@ r = risk(problem, design)
 
 `safesadf analyse` and the checker print the service in a line of its own.
 
+The same element `<application>` can name the outputs that are safety-related
+(`outputs="Stab"`), so that a wrong value of an actor that only records data
+is not dangerous, and exclude an application without a safety function from
+the design's sum (`safety_related="false"`). What this does to the case study
+is shown in [design.md](design.md#safety-related-outputs).
+
 ### Decoding a genome
 
 A `Decoder` turns genomes, vectors of random keys in [0, 1], into designs

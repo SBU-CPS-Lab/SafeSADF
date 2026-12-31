@@ -97,7 +97,9 @@ class Analysis:
             r = self.risk
             doc["risk"] = {"pfh": r.pfh, "mission_time": r.mission_time,
                            "applications": {a: {"pfh": x.pfh, "unsafe": x.unsafe, "safe": x.safe,
-                                                **_service(x)}
+                                                **_service(x),
+                                                **({} if x.safety_related
+                                                   else {"safety_related": False})}
                                             for a, x in r.applications.items()}}
         return doc
 

@@ -295,6 +295,7 @@ Problem.required_sil(app, actor), .period_bound(app, mode="nominal"), .loss_reac
         .cost_profile,
         .wcet_key(app, actor, scenario=None), .wcet_of(app, actor, core_type, mode, scenario=None),
         .graphs(app) -> ((scenario | None, SdfGraph), ...), .has_scenarios, .modal, .recovers,
+        .output_actors(app, scenario=None) -> (actor, ...), .safety_actors(app) -> {actor},
         .require_static(what)      # InputError for scenario applications: static evaluator, enumeration
 # applications: SdfGraph or ScenarioApplication (an SDF3 file of type "fsmsadf")
 SdfGraph(name, actors, channels).repetition_vector() -> {actor: int}, .sinks -> (actor, ...)
@@ -304,7 +305,7 @@ CoreType(..., failure_rate, coverage)
 WcetTable.get(task_type, core_type, mode) -> int | None       # None: the binding is forbidden
 SafetySpec(..., risk: RiskSpec | None, recovery: RecoverySpec | None,
            applications: {app: ApplicationSpec}).application(app) -> ApplicationSpec
-ApplicationSpec(safe_state=True)
+ApplicationSpec(safe_state=True, outputs=(), safety_related=True)   # docs/design.md#safety-related-outputs
 CostModel, CostProfile, DesignConstraints                     # docs/inputs.md
 RecoverySpec(restart: int, transfer: Fraction).delay(state_size) -> int
 RiskSpec(coverage, beta, mission_time, beta_detected=beta, repair_time=None,

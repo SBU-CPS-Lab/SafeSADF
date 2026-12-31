@@ -55,11 +55,13 @@ class RiskFigures:
     """The risk figure that the tool reports: the design's PFH, the mission
     time, and per application its PFH and the probabilities of ``unsafe``
     and ``safe`` at the mission time. ``service`` holds the service measure
-    of the applications for which the file states one."""
+    of the applications for which the file states one, ``unrelated`` the
+    applications that it leaves out of the design's PFH."""
     pfh: float
     mission_time: float
     applications: Mapping[str, Mapping[str, float]]
     service: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    unrelated: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "applications", MappingProxyType(
@@ -271,10 +273,14 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
         r = _obj("risk", doc["risk"], ("pfh", "mission_time", "applications"))
         if not isinstance(r["applications"], dict):
             raise FileFormatError("risk.applications must be an object")
-        apps, service = {}, {}
+        apps, service, unrelated = {}, {}, set()
         for app, x in r["applications"].items():
             where = f"risk.applications[{app!r}]"
-            x = _obj(where, x, ("pfh", "unsafe", "safe"), ("service",))
+            x = _obj(where, x, ("pfh", "unsafe", "safe"), ("service", "safety_related"))
+            if not isinstance(x.get("safety_related", True), bool):
+                raise FileFormatError(f"{where}.safety_related is not a boolean")
+            if not x.get("safety_related", True):
+                unrelated.add(app)
             if "service" in x:
                 s = _obj(f"{where}.service", x["service"], ("operational", "degraded",
                                                             "stop_rate"))
@@ -286,6 +292,6 @@ def read_evaluation(path: str | Path) -> EvaluationFile:
                          "safe": _num(f"{where}.safe", x["safe"], high=1)}
         risk = RiskFigures(_num("risk.pfh", r["pfh"]),
                            _num("risk.mission_time", r["mission_time"], positive=True), apps,
-                           service)
+                           service, frozenset(unrelated))
     return EvaluationFile(doc.get("problem"), period, costs, memory, exec_time,
                           figures["mode_periods"], figures["latency"], risk, reference)

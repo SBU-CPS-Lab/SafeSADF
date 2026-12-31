@@ -68,7 +68,9 @@ class Composition:
     ``unit_of_slot`` the fault unit of every slot of a hardware unit,
     ``moving`` the copies that the loss of a unit must move
     (docs/design.md#recovery-bindings), and ``settled`` the slots that the
-    design gives them; the checker fills it in."""
+    design gives them; the checker fills it in. ``vital`` holds, for every
+    application that declares safety-related outputs, the nodes that they
+    depend on (docs/design.md#safety-related-outputs)."""
     scenarios: dict[str, Combined]
     transitions: dict[str, tuple[str, ...]]
     initial: str
@@ -82,6 +84,11 @@ class Composition:
     unit_of_slot: dict[int, str] = field(default_factory=dict)
     moving: dict[str, frozenset[str]] = field(default_factory=dict)
     settled: dict[str, dict[str, int]] = field(default_factory=dict)
+    vital: dict[str, frozenset[tuple[str, str]]] = field(default_factory=dict)
+
+    def counts(self, node: tuple[str, str]) -> bool:
+        """Whether the application's output depends on a node."""
+        return node[0] not in self.vital or node in self.vital[node[0]]
 
     def held(self, health: str, unit: str) -> frozenset[tuple[str, str]]:
         """The nodes that fire in a health mode and have a copy on ``unit`` in
@@ -150,14 +157,16 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
         g = dict(problem.app(app).graphs)[s]
         feeding = {c.src for c in g.channels if c.src != c.dst}
         out: list[str] = []
+        declared = problem.safety.outputs.get(app)
         for a in g.actors:
-            if a.name in feeding:
+            if (a.name in feeding) if declared is None else (a.name not in declared):
                 continue
             pat = next(x.pattern for x in actors if x.app == app and x.name == a.name)
             node = a.name if pat is None or pat.output_from == OWNER else \
                 pats.node(app, a.name, pat.id, pat.output_from)
             out.extend(f"{app}.{f.name}" for f in act.firings.values() if f.node.name == node)
         outputs[(app, s)] = tuple(out)
+    vital = {app: _behind(app, actives, outputs, actors) for app in problem.safety.outputs}
 
     def firing(x: _Actor, mode: Mapping[str, str], s: str | None) -> dict[str, str]:
         act = actives[(x.app, s)]
@@ -250,7 +259,8 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
             else:
                 off = {r: OFF for r in x.roles}
                 reacting[(x.app, x.name)] = (off, off, "degraded", False, False)
-        losing = {app for (app, _), r in reacting.items() if not r[4]}
+        losing = {app for (app, name), r in reacting.items()
+                  if not r[4] and (app not in vital or (app, name) in vital[app])}
         leaving = {c for c in leaving if node_of[c][0] not in stopped}
         if leaving:
             moving[u] = frozenset(leaving)
@@ -331,7 +341,35 @@ def compose(problem: Problem, pats: Patterns, choice: Mapping[str, Mapping[str, 
              for x in actors for role, node in x.roles.items()}
     return Composition(scenarios, transitions, name(*start), units, actives, outputs,
                        [h for h in healths if any(c.health == h for c in scenarios.values())],
-                       roles, node_of, dict(binding), names, moving)
+                       roles, node_of, dict(binding), names, moving, vital=vital)
+
+
+def _behind(app: str, actives: Mapping[tuple[str, str | None], Active],
+            outputs: Mapping[tuple[str, str | None], Sequence[str]],
+            actors: Sequence[_Actor]) -> frozenset[tuple[str, str]]:
+    """The nodes that the declared outputs of an application depend on: the
+    firing copies are traced backwards from the output copies through the
+    unfolded graphs of all its scenarios, and a copy of one role brings in
+    all roles of its actor."""
+    here = {s: act for (a, s), act in actives.items() if a == app}
+    sources: dict[str, set[str]] = {}
+    copies: dict[str, set[str]] = {}                        # node -> its copies
+    for act in here.values():
+        for e in act.edges:
+            sources.setdefault(e.dst, set()).add(e.src)
+        for f in act.firings.values():
+            copies.setdefault(f.node.name, set()).add(f.name)
+    node_of = {c: n for n, cs in copies.items() for c in cs}
+    together = {n: x for x in actors if x.app == app for n in x.roles.values()}
+    seen: set[str] = set()
+    ahead = {c.split(".", 1)[1] for s in here for c in outputs[(app, s)]}
+    while ahead:
+        seen |= ahead
+        nodes = {n for c in ahead for n in together[node_of[c]].roles.values()}
+        ahead = {c for n in nodes for c in copies.get(n, ())} \
+            | {src for c in ahead for src in sources.get(c, ())}
+        ahead -= seen
+    return frozenset((app, node_of[c]) for c in seen)
 
 
 # ---------------------------------------------------------------------------

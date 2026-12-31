@@ -202,7 +202,9 @@ def _report(analysis, problem) -> list[str]:
     if analysis.risk is not None:
         r = analysis.risk
         lines.append(f"risk: PFH {r.pfh:.4g} per hour over {r.mission_time:g} h ("
-                     + ", ".join(f"{a} {x.pfh:.4g}" for a, x in r.applications.items()) + ")")
+                     + ", ".join(f"{a} {x.pfh:.4g}"
+                                 + ("" if x.safety_related else " not safety-related")
+                                 for a, x in r.applications.items()) + ")")
         for a, x in r.applications.items():
             if x.service is not None:
                 s = x.service

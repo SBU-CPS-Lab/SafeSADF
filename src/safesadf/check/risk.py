@@ -222,6 +222,14 @@ def beginning(comp: Composition, app: str, unit: str) -> frozenset[tuple[str, st
     return frozenset(comp.node_of[c] for c in copies if comp.node_of[c][0] == app)
 
 
+def mute(problem: Problem, comp: Composition, app: str, unit: str) -> bool:
+    """Whether a copy that produces a declared output of the application no
+    longer fires in some scenario after the loss of ``unit``."""
+    return app in problem.safety.outputs and any(
+        c not in sc.firing for sc in comp.in_mode(f"{POST}_{unit}")
+        for c in comp.outputs[(app, sc.app_scenarios.get(app))])
+
+
 def leans_on(problem: Problem, comp: Composition, app: str, unit: str, failed: str) -> bool:
     """Whether the reaction of an application to the loss of ``unit`` relies on
     the unit ``failed``: an actor that loses a role on ``unit`` has a copy
@@ -234,7 +242,8 @@ def leans_on(problem: Problem, comp: Composition, app: str, unit: str, failed: s
             continue
         for c in sc.firing:
             node = comp.node_of[c]
-            if node[0] != app or comp.unit_of_slot.get(slots[c]) != failed:
+            if node[0] != app or not comp.counts(node) \
+                    or comp.unit_of_slot.get(slots[c]) != failed:
                 continue
             actor, pattern, _ = comp.roles[node]
             if actor in hurt and (pattern is None
@@ -292,8 +301,15 @@ def chain(problem: Problem, comp: Composition, app: str, rates: Mapping[str, Fra
         return reach(f"{POST}_{u}", u, f"{POST}_{u}")
 
     def busy(mode: str, u: str) -> bool:
-        """Whether a node of the application fires on ``u`` in a mode."""
-        return any(m[0] == app for m in comp.held(mode, u))
+        """Whether a node that the application's output depends on fires on
+        ``u`` in a mode."""
+        return any(m[0] == app and comp.counts(m) for m in comp.held(mode, u))
+
+    def fatal(mode: str, u: str) -> bool:
+        """Whether the detected loss of ``u`` in a mode in which no reaction
+        covers it ends the application's function. An actor that no output
+        depends on matters only when its own loss stops the application."""
+        return busy(mode, u) or (not survives(u) and any(m[0] == app for m in comp.held(mode, u)))
 
     def add(a: str, b: str, rate: Fraction) -> None:
         if rate > 0:
@@ -312,8 +328,9 @@ def chain(problem: Problem, comp: Composition, app: str, rates: Mapping[str, Fra
                 # safety time is unsafe, and so is one in which a node does
                 # not start; a stop or a fail-safe service is safe, unless the
                 # application has no safe state
-                ready = (1 - risk.startup) ** len(beginning(comp, app, u))
-                if u in late:
+                ready = (1 - risk.startup) ** sum(
+                    comp.counts(m) for m in beginning(comp, app, u))
+                if u in late or (survives(u) and mute(problem, comp, app, u)):
                     add(state, UNSAFE, detected(u, health))
                 elif not survives(u):
                     add(state, stop, ready * detected(u, health))
@@ -321,6 +338,7 @@ def chain(problem: Problem, comp: Composition, app: str, rates: Mapping[str, Fra
                 elif held or spare:
                     add(state, post(u), ready * detected(u, health))
                     add(state, UNSAFE, (1 - ready) * detected(u, health))
+                held, spare = ({m for m in x if comp.counts(m)} for x in (held, spare))
                 if not held and not spare:
                     continue
                 # first failure, undetected
@@ -337,17 +355,19 @@ def chain(problem: Problem, comp: Composition, app: str, rates: Mapping[str, Fra
                 if share < 1:
                     add(state, reach(f"{HIDDEN}_{u}", u, NOMINAL),
                         (1 - share) * undetected(u, health))
-            elif busy(health, u):
+            elif fatal(health, u):
                 # a second failure: no reaction covers it. After a silent
                 # failure the reaction may even switch to the failed unit.
                 blind = risk.spare_unsafe and health == NOMINAL and lost is not None \
                     and leans_on(problem, comp, app, u, lost)
                 add(state, UNSAFE if blind else stop, detected(u, health))
-                add(state, UNSAFE, undetected(u, health))
+                if busy(health, u):
+                    add(state, UNSAFE, undetected(u, health))
         for g in groups:
+            parts = [split(w, health, lost) for w in g]
             if any(busy(health, w) for w in g if w != lost):
-                parts = [split(w, health, lost) for w in g]
                 add(state, UNSAFE, beta * max(missed for _, missed in parts))
+            if any(fatal(health, w) for w in g if w != lost):
                 add(state, stop, beta_d * max(found for found, _ in parts))
         if risk.repair is not None and state.startswith(f"{POST}_"):
             add(state, NOMINAL, 1 / risk.repair)

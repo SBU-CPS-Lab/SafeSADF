@@ -142,7 +142,9 @@ gives the same within its six digits.
   iteration of the fault loses its output (a dropped actor never keeps it),
   so the output comes one period late. If `uav` stays in `lo`, no correct
   output follows the loss at all
-  ([design.md](../../docs/design.md#takeover-latency)).
+  ([design.md](../../docs/design.md#takeover-latency)). With Stab declared
+  as the only safety-related output, the figure is 45 ms
+  ([design.md](../../docs/design.md#safety-related-outputs)).
 - Cost 6284, of which promotion to SIL 3 is 1659; memory is not used (no
   state sizes in the paper); PFH 1.03e-06 per hour over 10 years. The PFH
   rests on the illustrative rates above.

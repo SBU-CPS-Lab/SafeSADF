@@ -18,6 +18,7 @@ application, and the scenario state machine.
 """
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -211,8 +212,10 @@ class Safety:
     holds the parameters of the risk figure, if the file states them.
     ``migration`` is the delay of a node that recovers on another core:
     (restart, time per unit of state size). ``no_safe_state`` holds the
-    applications for which a stop is a dangerous failure, ``described`` every
-    application that the file has an entry for."""
+    applications for which a stop is a dangerous failure, ``unrelated`` those
+    without a safety function, ``outputs`` the safety-related outputs that an
+    application declares, and ``described`` every application that the file
+    has an entry for."""
     fault_model: str = "random_hw"
     profile: str | None = None
     promotion: bool = True
@@ -225,8 +228,11 @@ class Safety:
     migration: tuple[int, Fraction] | None = None
     no_safe_state: frozenset[str] = frozenset()
     described: frozenset[str] = frozenset()
+    unrelated: frozenset[str] = frozenset()
+    outputs: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "outputs", MappingProxyType(dict(self.outputs)))
         object.__setattr__(self, "sil", MappingProxyType(dict(self.sil)))
         object.__setattr__(self, "loss", MappingProxyType(dict(self.loss)))
 
@@ -777,18 +783,28 @@ def read_safety(path: str) -> Safety:
                     spare == "unsafe", x.bool(r, "service", False))
     described: set[str] = set()
     restless: set[str] = set()
+    unrelated: set[str] = set()
+    declared: dict[str, frozenset[str]] = {}
     for a in x.root.findall("application"):
-        x.closed(a, "name", "safe_state")
+        x.closed(a, "name", "safe_state", "outputs", "safety_related")
         name = x.text(a, "name")
         if name in described:
             raise x.fail(a, "a second entry for this application")
         described.add(name)
         if not x.bool(a, "safe_state", True):
             restless.add(name)
+        if not x.bool(a, "safety_related", True):
+            unrelated.add(name)
+        if "outputs" in a.attrib:
+            declared[name] = frozenset(re.findall(r"[^\s,]+", a.attrib["outputs"]))
+            if not declared[name]:
+                raise x.fail(a, "names no output")
+            if name in unrelated:
+                raise x.fail(a, "safety-related outputs without a safety function")
     return Safety(fault_model, x.root.get("cost_profile"), x.bool(x.root, "allow_promotion", True),
                   x.int(default, "sil", 0, 0, 4) if default is not None else 0, sil,
                   unit, fallback, losses, risk, migration, frozenset(restless),
-                  frozenset(described))
+                  frozenset(described), frozenset(unrelated), declared)
 
 
 def read_costs(path: str) -> CostModel:
@@ -998,6 +1014,13 @@ def read_problem(path: str | Path) -> Problem:
     if strangers:
         raise CheckInputError(str(base / spec["safety"]),
                               f"names applications {strangers}, which the problem does not have")
+    for a in apps:
+        missing = sorted(safety.outputs.get(a.name, frozenset()) - {x.name for x in a.actors})
+        if missing:
+            raise CheckInputError(str(base / spec["safety"]),
+                                  f"application {a.name!r} has no actors {missing}")
+    if all(a.name in safety.unrelated for a in apps):
+        raise CheckInputError(str(base / spec["safety"]), "no application is safety-related")
     return Problem(
         mode_bounds=mode_bounds,
         pst=pst,

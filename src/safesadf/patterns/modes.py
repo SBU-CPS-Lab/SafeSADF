@@ -247,8 +247,10 @@ class HealthModel:
     those graphs (``app.node``) to its firing copies (``app.copy``; for an
     application with scenarios, those of every scenario, and per scenario in
     ``scenario_copies``). ``outputs`` maps every application to the nodes that
-    produce its output: per sink actor of the application graph, the node of
-    its pattern's ``output_from`` role (the actor itself without a pattern);
+    produce its output: per sink actor of the application graph, or per
+    declared safety-related output (docs/design.md#safety-related-outputs),
+    the node of its pattern's ``output_from`` role (the actor itself without a
+    pattern);
     for an application with scenarios, those of every scenario, and per
     scenario in ``scenario_outputs``. ``roles`` maps every node (``app.node``)
     to the actor, pattern and role it plays. ``home`` is the binding before a
@@ -504,6 +506,7 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
                              f"patterns")
     apps = [a.name for a in problem.applications]
     actors = r.actors
+    vital = frozenset(f"{app}.{a}" for app in apps for a in problem.safety_actors(app))
     reactions: dict[str, _UnitLoss] = {}
     moves: dict[str, Mapping[str, int]] = {}
     for u in fault_units(problem, binding, r.copies):
@@ -522,7 +525,7 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
     first: list[str] = []
     after: dict[str, str] = {}
     for u in units:
-        found = _unit_scenarios(actors, apps, u, reactions.get(u.name, _UnitLoss()))
+        found = _unit_scenarios(actors, apps, u, reactions.get(u.name, _UnitLoss()), vital)
         if found:
             healths.extend(found)
             first.append(found[0].name)
@@ -571,7 +574,7 @@ def compose(problem: Problem, patterns: Mapping[str, PatternChoice],
     for a in actors:
         node = f"{a.app}.{a.nodes[a.output_role]}"
         for sc in a.keys:
-            if a.name in r.sinks[(a.app, sc)]:
+            if a.name in r.outputs[(a.app, sc)]:
                 if node not in outputs[a.app]:
                     outputs[a.app].append(node)
                 if sc is not None:
@@ -777,13 +780,14 @@ def closed_slots(problem: Problem, unit: FaultUnit) -> frozenset[int]:
 class _Resolved:
     """The actors with their patterns, the unfolded graphs (per scenario for
     an application with scenarios), the firing copies of every node (of every
-    scenario, and per scenario), the sinks of every graph and the state
+    scenario, and per scenario), the actors that produce the output of every
+    graph (its sinks, unless others are declared) and the state
     machines of the applications with scenarios."""
     actors: list[_Actor]
     graphs: dict[str, HsdfGraph | dict[str, HsdfGraph]]
     copies: dict[str, tuple[str, ...]]
     scenario_copies: dict[str, dict[str, dict[str, tuple[str, ...]]]]
-    sinks: dict[tuple[str, str | None], tuple[str, ...]]
+    outputs: dict[tuple[str, str | None], tuple[str, ...]]
     machines: dict[str, StateMachine]
 
 
@@ -849,7 +853,7 @@ def _resolve(problem: Problem, patterns: Mapping[str, PatternChoice],
                 merged = list(r.copies.get(n, ()))
                 merged.extend(c for c in cs if c not in merged)
                 r.copies[n] = tuple(merged)
-            r.sinks[(app, scenario)] = g.sinks
+            r.outputs[(app, scenario)] = problem.output_actors(app, scenario)
 
             for a in g.actors:
                 qualified = f"{app}.{a.name}"
@@ -956,14 +960,17 @@ def _unit_loss(problem: Problem, r: _Resolved, binding: Mapping[str, int], unit:
 
 
 def _unit_scenarios(actors: Sequence[_Actor], apps: Sequence[str], unit: FaultUnit,
-                    loss: _UnitLoss) -> list[_Health]:
+                    loss: _UnitLoss, vital: frozenset[str]) -> list[_Health]:
     """The takeover mode (if any) and the post-fault mode of a unit; none
-    when the loss stops every application."""
+    when the loss stops every application. ``vital`` holds the actors that an
+    application's output depends on."""
     reacting, affected, stopped = loss.reacting, loss.affected, loss.stopped
 
     # An application loses the output of the iteration of the fault unless
-    # every affected actor of it keeps its output (a drop never does).
-    lost_output = {split_node(q)[0] for q, r in reacting.items() if not r.keeps_output}
+    # every affected actor that the output depends on keeps its own (a drop
+    # never does).
+    lost_output = {split_node(q)[0] for q, r in reacting.items()
+                   if q in vital and not r.keeps_output}
 
     def mode(name: str, kind: str, phase: str) -> _Health:
         local: dict[str, LocalMode] = {}

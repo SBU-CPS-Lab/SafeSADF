@@ -31,7 +31,9 @@ leaves the figure as it is without them: a lower failure rate and another
 coverage of units on which nothing fires, nodes that fail to start in a
 takeover, a coverage per unit, failures that no proof test finds
 (``hidden_<unit>``), an application without a safe stopped state, a takeover
-onto a unit that has failed silently, and a measure of the service.
+onto a unit that has failed silently, a measure of the service, and the
+outputs of an application that are safety-related
+(docs/design.md#safety-related-outputs).
 
 The figure of an application is IEC 61508's PFH over the mission time T,
 ``F(T) / T`` with ``F(T)`` the probability of reaching ``unsafe`` by T
@@ -232,7 +234,8 @@ class AppRisk:
     and ``pfh`` that probability per hour; ``safe`` the probability that the
     application is stopped in its safe state at the mission time (without
     repair: that it has stopped by then). ``service`` is the service measure,
-    if the parameters ask for it.
+    if the parameters ask for it; ``safety_related`` says whether the figure
+    counts in the design's sum.
     """
     application: str
     pfh: float
@@ -240,13 +243,14 @@ class AppRisk:
     safe: float
     chain: Chain
     service: Service | None = None
+    safety_related: bool = True
 
 
 @dataclass(frozen=True)
 class Risk:
-    """The risk figure of a design: ``pfh``, the sum of the applications'
-    average frequencies of dangerous failure over ``mission_time`` hours,
-    and the figure of each application."""
+    """The risk figure of a design: ``pfh``, the sum of the average
+    frequencies of dangerous failure of the safety-related applications over
+    ``mission_time`` hours, and the figure of each application."""
     pfh: float
     applications: Mapping[str, AppRisk]
     mission_time: float
@@ -292,8 +296,10 @@ def risk(problem: Problem, design: Design, timing: ModeTiming | None = None,
         dist = chain.distribution(params.mission_time)
         found[app] = AppRisk(app, dist[UNSAFE] / params.mission_time, dist[UNSAFE], dist[SAFE],
                              chain, service_measure(health, app, chain, params.mission_time)
-                             if params.service else None)
-    return Risk(sum(a.pfh for a in found.values()), found, params.mission_time)
+                             if params.service else None,
+                             problem.safety.application(app).safety_related)
+    return Risk(sum(a.pfh for a in found.values() if a.safety_related), found,
+                params.mission_time)
 
 
 def risk_obstacle(problem: Problem) -> str | None:
@@ -464,12 +470,16 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
     stopped = SAFE if problem.safety.application(app).safe_state else UNSAFE
     units = health.units
     mine = {n for n in health.roles if split_node(n)[0] == app}
-    nominal = health.mode_firing(NOMINAL, app)
+    # the nodes that the safety-related output depends on (all by default):
+    # a failure that leaves them alone is not dangerous
+    actors = problem.safety_actors(app)
+    vital = {n for n in mine if split_node(health.roles[n].actor)[1] in actors}
+    nominal = health.mode_firing(NOMINAL, app) & vital
 
     def held(mode: str, u: FaultUnit) -> frozenset[str]:
-        """The application's nodes that fire on ``u`` in a health mode, where
-        a recovery may have moved them."""
-        return health.held(mode, u) & mine
+        """The vital nodes that fire on ``u`` in a health mode, where a
+        recovery may have moved them."""
+        return health.held(mode, u) & vital
 
     groups = ccf_groups(problem, health)
     grouped = set().union(*groups) if groups else set()
@@ -509,6 +519,19 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
         ``u``: it runs, and not in its fail-safe mode."""
         return health.service(f"{POST}_{u.name}", app) not in (None, FAIL_SAFE)
 
+    def ends(mode: str, u: FaultUnit) -> bool:
+        """Whether a detected failure of ``u`` in a later state ends the
+        function of the application: a vital node fires on ``u``, or a node
+        whose loss stops the application."""
+        return bool(held(mode, u)) or (not survives(u) and bool(health.held(mode, u) & mine))
+
+    def silences(u: FaultUnit) -> bool:
+        """Whether the application goes on after the loss of ``u`` without one
+        of its declared outputs."""
+        return bool(problem.safety.application(app).outputs) and any(
+            n not in s.firing for s in health.in_mode(f"{POST}_{u.name}")
+            for n in health.output_nodes(app, s.name))
+
     def needs(u: FaultUnit, failed: FaultUnit) -> bool:
         """Whether the reaction to the loss of ``u`` puts the output of an
         actor on ``failed``: after it, a node of an actor that lost a role on
@@ -547,15 +570,16 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
         # beyond the process safety time is unsafe (also for an application
         # that a takeover on a shared core only delays); a stop or a switch
         # to the fail-safe mode is safe, if the application has a safe state.
-        # A reaction in which a node fails to start is unsafe too.
-        if u.name in late:
+        # A reaction in which a vital node fails to start is unsafe too, and
+        # so is one that leaves a safety-related output without a producer.
+        if u.name in late or (survives(u) and silences(u)):
             add(NOMINAL, UNSAFE, detected(u))
         elif hit or not survives(u):
-            starts = (1 - params.startup_failure) ** len(starting(health, app, u)) \
+            starts = (1 - params.startup_failure) ** len(starting(health, app, u) & vital) \
                 if params.startup_failure > 0 else 1.0
             add(NOMINAL, enter_post(u) if survives(u) else stopped, starts * detected(u))
             add(NOMINAL, UNSAFE, (1 - starts) * detected(u))
-        if not hit:
+        if not hit & vital:
             continue
         # an undetected failure
         if any(drives_output(problem, health, n) for n in u.members & nominal):
@@ -578,24 +602,29 @@ def risk_chain(problem: Problem, health: HealthModel, app: str, rates: Mapping[s
                 first[hidden] = (u, NOMINAL)
                 add(NOMINAL, hidden, (1 - findable) * undetected(u))
     for g in groups:
+        missed, found = common(g)
         if any(u.members & nominal for u in units if u.name in g):
-            missed, found = common(g)
             add(NOMINAL, UNSAFE, missed)
+        if any(ends(NOMINAL, u) for u in units if u.name in g):
             add(NOMINAL, stopped, found)
 
     # a second failure: detected, the application stops; undetected, unsafe
     for state, (lost, mode) in first.items():
         silent = not state.startswith(f"{POST}_")
-        holding = {w.name for w in units if w.name != lost.name and held(mode, w)}
-        for w in units:
-            if w.name in holding:
+        others = [w for w in units if w.name != lost.name]
+        holding = {w.name for w in others if held(mode, w)}
+        ending = {w.name for w in others if ends(mode, w)}
+        for w in others:
+            if w.name in ending:
                 onto_failed = silent and params.failed_spare == UNSAFE and needs(w, lost)
                 add(state, UNSAFE if onto_failed else stopped, detected(w, mode))
+            if w.name in holding:
                 add(state, UNSAFE, undetected(w, mode))
         for g in groups:
+            missed, found = common(g, mode, lost.name)
             if g & holding:
-                missed, found = common(g, mode, lost.name)
                 add(state, UNSAFE, missed)
+            if g & ending:
                 add(state, stopped, found)
 
     if params.repair_time is not None:

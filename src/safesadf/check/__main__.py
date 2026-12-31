@@ -36,7 +36,9 @@ def main(argv: list[str] | None = None) -> int:
         risk = report.figures.get("risk")
         if risk and risk["pfh"] is not None:
             print(f"risk: PFH {risk['pfh']:.6g} per hour over {risk['mission_time']:g} h ("
-                  + ", ".join(f"{a} {x['pfh']:.6g}" for a, x in risk["applications"].items())
+                  + ", ".join(f"{a} {x['pfh']:.6g}"
+                              + ("" if x.get("safety_related", True) else " not safety-related")
+                              for a, x in risk["applications"].items())
                   + ")")
             for a, x in risk["applications"].items():
                 if "service" in x:

@@ -1323,6 +1323,13 @@ class _Run:
                                     "degraded": float(s.degraded),
                                     "stop_rate": float(s.stop_rate),
                                     "error_bound": float(s.bound)}}
+            related = app not in p.safety.unrelated
+            if not related:
+                more["safety_related"] = False
+            if claimed is not None and (app in claim.unrelated) == related:
+                bad.append(f"the evaluation counts {app} as "
+                           f"{'not ' if related else ''}safety-related, the problem "
+                           f"{'does' if related else 'does not'}")
             services[app] = more
             self.add("risk", not bad, app,
                      "; ".join(bad) if bad else
@@ -1352,7 +1359,8 @@ class _Run:
             self.add("risk", False, "design", "not computed: the figure of some application could "
                      "not be computed", computed=False, blocked_by=["risk"])
         else:
-            total = sum((f.pfh for f in found.values()), Decimal(0))
+            summed = [a for a in found if a not in p.safety.unrelated]
+            total = sum((found[a].pfh for a in summed), Decimal(0))
             floor = (RISK_ABS_TOL * len(found) + sum((f.bound for f in found.values()),
                                                      Decimal(0))) / hours
             bad = []
@@ -1370,7 +1378,7 @@ class _Run:
             self.add("risk", not bad, "design",
                      "; ".join(bad) if bad else
                      f"PFH {float(total):.6g} per hour over {float(hours):g} h, the sum over "
-                     f"{list(found)}" + said,
+                     f"{summed}" + said,
                      computed=True, pfh=float(total), mission_time=float(hours),
                      **({"claimed": {"pfh": claim.pfh, "mission_time": claim.mission_time}}
                         if claim is not None else {}))

@@ -124,8 +124,21 @@ class ApplicationSpec:
     (docs/design.md#risk-figure-options). ``safe_state``: whether the
     application is safe when it has stopped or runs in its fail-safe mode;
     when not, a detected loss that ends its function is a dangerous
-    failure."""
+    failure. ``outputs`` names the actors whose output is safety-related, so
+    that only a late, wrong or missing output of theirs is dangerous; empty:
+    the sinks, and every actor counts
+    (docs/design.md#safety-related-outputs). ``safety_related``: whether the
+    application has a safety function at all; when not, its figure is left
+    out of the design's sum."""
     safe_state: bool = True
+    outputs: tuple[str, ...] = ()
+    safety_related: bool = True
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "outputs", tuple(self.outputs))
+        if self.outputs and not self.safety_related:
+            raise InputError("states safety-related outputs of an application that is not "
+                             "safety-related")
 
 
 @dataclass(frozen=True)
@@ -250,11 +263,18 @@ def _applications(r: Reader) -> dict[str, ApplicationSpec]:
     """The ``<application>`` elements: at most one per application."""
     out: dict[str, ApplicationSpec] = {}
     for a in r.root.findall("application"):
-        r.only(a, "name", "safe_state")
+        r.only(a, "name", "safe_state", "outputs", "safety_related")
         name = r.text(a, "name")
         if name in out:
             raise r.error(a, "a second entry for this application")
-        out[name] = ApplicationSpec(r.boolean(a, "safe_state", True))
+        outputs = tuple(dict.fromkeys(r.text(a, "outputs", "").replace(",", " ").split()))
+        if "outputs" in a.attrib and not outputs:
+            raise r.error(a, "attribute 'outputs' names no actor")
+        try:
+            out[name] = ApplicationSpec(r.boolean(a, "safe_state", True), outputs,
+                                        r.boolean(a, "safety_related", True))
+        except InputError as e:
+            raise e.located(r.path, f"<application name={name!r}>") from None
     return out
 
 

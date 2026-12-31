@@ -52,6 +52,7 @@ Contents
   - [Costs and memory of a recovery](#costs-and-memory-of-a-recovery)
   - [Risk figure](#risk-figure)
   - [Risk figure options](#risk-figure-options)
+  - [Safety-related outputs](#safety-related-outputs)
   - [Cost terms and SIL provisioning](#cost-terms-and-sil-provisioning)
 - [Genome and decoder](#genome-and-decoder)
   - [Genome](#genome)
@@ -802,9 +803,10 @@ instants, can likewise make the observed interval longer than the figure.
 - **Output.** The output of an application in an iteration is complete when
   its last sink firing completes. A sink is an actor without a channel to
   another actor (`SdfGraph.sinks`); for a protected sink, its pattern's
-  output role (`output_from`, the owner by default) counts. In the analysis
-  model a zero-time actor joins these firings, so the output of one
-  iteration is one firing.
+  output role (`output_from`, the owner by default) counts. An application
+  that declares [safety-related outputs](#safety-related-outputs) has those
+  actors instead of its sinks. In the analysis model a zero-time actor joins
+  these firings, so the output of one iteration is one firing.
 - **Frame.** SDF3's latency analysis of FSM-SADF (`--algo latency-regex`)
   starts every initial token at time 0 and compares the k-th output firing
   (counted from 0) with the reference time `k·mu`; the latency of a set of
@@ -837,7 +839,8 @@ instants, can likewise make the observed interval longer than the figure.
   survives, and every role that fires after the switch already fired in
   nominal operation with the same execution-time key (the survivor has the
   result). Otherwise it is *lost* (`lost`: the nominal graph whose output does
-  not count). An application loses it when any of its affected actors does;
+  not count). An application loses it when any of its affected actors does
+  (with declared outputs, any affected actor that one of them depends on);
   a loss without a matching reaction (`drop`, or a pattern without one)
   loses it, except that a recovery which moves no node (only a cold spare was
   lost) keeps it. Hot standby keeps the output; warm and cold standby, the
@@ -869,13 +872,15 @@ instants, can likewise make the observed interval longer than the figure.
   output, no correct output follows the loss at all, and an output that
   follows a first post-fault iteration without one lies beyond the cut. The
   figure is still reported and compared with the PST like any other;
-  neither the evaluator nor the checker marks the case.
+  neither the evaluator nor the checker marks the case. Declaring which
+  outputs are safety-related resolves it
+  ([Safety-related outputs](#safety-related-outputs)).
 - **Process safety time.** `process_safety_time` on `<constraint>`, per
   application ([inputs.md](inputs.md#fault-units-loss-reactions-and-per-mode-bounds)),
   since the latency is measured at the application's output. A latency above
   it (beyond the back end's tolerance) is the violation `latency`, subject
   `<application> on loss of <unit>`, amount the excess. An application with a
-  PST must have a sink.
+  PST must have a sink, or a declared output, in each of its scenarios.
 
 Values on the duplex of `data/patterns_modes.yaml` (Src 1, P 10, D 2, K 1,
 takeover 25, standby 3; illustrative) and the doer/checker
@@ -1672,7 +1677,9 @@ dangerous failure.
   IEC 61508-1. For a fixed T it ranks designs as F(T) does, the probability
   of unsafe failure that Armoush uses (thesis, Sec. 4.5.2). `AppRisk`
   reports F(T) as `unsafe` and the probability of the safe state at T as
-  `safe`. A design's figure is the sum over its applications. By the union
+  `safe`. A design's figure is the sum over its applications (over the
+  safety-related ones, if some are declared not to be:
+  [Safety-related outputs](#safety-related-outputs)). By the union
   bound it is an upper bound on the frequency of a dangerous failure of any
   of them, and close to it when failures are rare.
 - **Time scale.** Hardware fails on a scale of hours; an iteration takes
@@ -1952,6 +1959,81 @@ met by the evaluator within a relative 1E-09 and by the checker within 1E-12:
 - *Service:* a repairable unit is up for the fraction
   μ/(λ+μ) + λ·(1 − e^{−(λ+μ)T})/((λ+μ)²·T) of the mission and stops λ times
   that often per hour. Without repair, `stop_rate` is P(safe)/T.
+
+### Safety-related outputs
+
+*Implemented* (`Problem.output_actors`, `Problem.safety_actors`,
+`patterns/modes.py`, `evaluate/risk.py`). By default the output of an
+application is that of its sinks, and every actor counts: a wrong or late
+value anywhere is dangerous. Many graphs also hold actors that only record or
+share data. `<application outputs="...">` names the actors whose output is
+safety-related, and `<application safety_related="false">` an application that
+has no safety function. The inputs are listed in
+[inputs.md](inputs.md#options-of-the-risk-figure).
+
+With declared outputs:
+
+- **Output.** The application's output is that of the declared actors, in
+  each scenario of the application those that its graph has. A declared actor
+  need not be a sink.
+- **Actors that count.** An output depends on the actors from which channels
+  lead to it, in any scenario of the application. Channels with initial
+  tokens count too: a wrong value arrives an iteration later. All roles of
+  such an actor's pattern count with it.
+- **Takeover latency.** It is measured at the declared outputs, and the
+  iteration of the fault loses its output only through an affected actor that
+  counts ([Takeover latency](#takeover-latency)).
+- **Risk figure.** Undetected failures, failures in a later state, nodes that
+  must start and common causes are taken over the nodes that count. A
+  detected loss that leaves a declared output without a producer, in a
+  scenario of the application in which it is due, leads to `unsafe`: the
+  application goes on without an output that is safety-related.
+- **What stays.** The loss reactions do. A detected loss of an actor that
+  does not count, but whose reaction is `fail_safe`, still stops the
+  application, also as a second failure or by a common cause. That is
+  dangerous when the application has no safe state. State `drop` for an actor
+  whose loss is tolerated. The service is degraded after a loss that drops
+  actors, as before.
+
+An application that is not safety-related keeps its figure, marked in the
+report and the evaluation file, and the design's sum leaves it out. The loss
+of such an application's actors can still delay the others; that is part of
+their latency. At least one application must be safety-related.
+
+**What it does** to the design of `data/case_study`, in which Stab holds the
+aircraft and Log and Shar, which are dropped with card 2, record and share
+data (illustrative rates; the declaration is an assumption of this example,
+not part of the case study):
+
+| Declaration for `uav` | latency on loss of card 2 | PFH of `uav` |
+|---|---|---|
+| none: Shar in `lo`, Stab in `hi` | 90 | 5.390E-07 |
+| `outputs="Stab"` | 45 | 6.602E-08 |
+| `outputs="Stab Shar"` | 90 | 4.041E-06 |
+
+- With Stab alone, the loss of card 2 costs no output, and a wrong value of
+  Log or Shar is harmless. The figure is that of the triple modular
+  redundancy that Avoid and Stab use, and its card for input and output. The
+  90 of the first row bounds nothing
+  ([Takeover latency](#takeover-latency)); the 45 of the second is a bound,
+  because Stab has an output in both scenarios.
+- With Shar as well, the loss of card 2 silences a safety-related output in
+  `lo`, which is dangerous however fast the takeover is.
+- With `safety_related="false"` for `video` in addition to `outputs="Stab"`,
+  the design's sum falls from 5.552E-07 to 6.602E-08.
+
+**Validation** (`tests/test_safety_outputs.py`), for the evaluator within a
+relative 1E-09 and for the checker within 1E-12:
+
+- The case study with `outputs="Stab"`, without a safe state and with a card
+  for input and output that does not fail, is a triple modular redundancy:
+  1 − (3R² − 2R³), whatever the coverage.
+- With every failure detected, it spends the fraction
+  (1 − e^{−2λT})/(2λT) − (1 − e^{−3λT})/(3λT) of the mission at degraded
+  service, after the loss of card 2.
+- A chain Src, P, K on a card each, with P as output, fails dangerously with
+  the probability (1 − c)·(λ₀ + λ₁)/Λ·(1 − e^{−ΛT}), Λ = λ₀ + λ₁ + c·λ₂: only a
+  detected failure of K's card, which stops the chain, plays a part.
 
 ### Cost terms and SIL provisioning
 
@@ -2986,6 +3068,12 @@ loads none.
     and a reaction that relies on a failed unit is found from the copies that
     fire there and their slots
     ([Risk figure options](#risk-figure-options)).
+  - *Safety-related outputs.* The evaluator searches the actor graphs of the
+    application for the actors that count. The checker traces firing copies
+    backwards from the output copies, through its own unfolded graphs with
+    their patterns
+    ([Safety-related outputs](#safety-related-outputs)). An evaluation that
+    marks another set of applications as not safety-related fails the record.
   - *Solution.* The evaluator uses a matrix exponential in floating point;
     the checker uses uniformisation. It solves e^{Qt} = Σ_k Poisson(k; Λt)·P^k,
     with P = I + Q/Λ and Λ the largest exit rate, in 50-digit decimal
@@ -3141,6 +3229,11 @@ loads none.
 - *Mutations.* An evaluation made with another value of an option, or with a
   misreported service, fails the `risk` record and no other.
 
+`tests/test_safety_outputs.py` does the same for
+[safety-related outputs](#safety-related-outputs): hand values, agreement on
+random and on decoded designs, and an evaluation made with another
+declaration, which fails `risk` and, where the outputs differ, `latency`.
+
 ---
 
 ## Reuse from SafeDSE
@@ -3194,7 +3287,9 @@ reason as above.
   factor hold for all patterns. Unless its options are used, it ignores the
   dormancy of cold spares, assumes that takeovers start and proof tests find
   every failure, and counts a stop as safe
-  ([Risk figure options](#risk-figure-options)).
+  ([Risk figure options](#risk-figure-options)). Unless the problem declares
+  its safety-related outputs, a wrong value of any actor is dangerous
+  ([Safety-related outputs](#safety-related-outputs)).
 - The takeover latency assumes fail-silent failures detected by timeout at
   the WCET, and stops at the first post-fault iteration
   ([Takeover latency](#takeover-latency)).

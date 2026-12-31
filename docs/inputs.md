@@ -215,7 +215,7 @@ memory entry and two execution times.
 | `mode_periods` | optional, designs with health scenarios: per application, the period of every health mode in which it runs (`nominal`, `takeover_<unit>`, `post_<unit>`) |
 | `latency` | optional, designs with health scenarios: per application, the takeover latency on the loss of every fault unit that it survives with an output |
 | `latency_reference` | optional, with `latency`: per application, the period of the nominal output schedule against which its latencies are measured, the nominal period raised by the back end's tolerance ([design.md](design.md#takeover-latency)); the checker allows a latency twice its excess over the exact period |
-| `risk` | optional, designs with health scenarios whose problem states `<risk>` and failure rates: `pfh`, the design's average frequency of dangerous failure per hour; `mission_time` in hours; `applications`, per application its `pfh` and the probabilities `unsafe` and `safe` at the mission time ([design.md](design.md#risk-figure)), and, when the problem asks for it, `service`: `operational` and `degraded` (fractions of the mission) and `stop_rate` (safe stops per hour) ([design.md](design.md#risk-figure-options)) |
+| `risk` | optional, designs with health scenarios whose problem states `<risk>` and failure rates: `pfh`, the design's average frequency of dangerous failure per hour; `mission_time` in hours; `applications`, per application its `pfh` and the probabilities `unsafe` and `safe` at the mission time ([design.md](design.md#risk-figure)), and, when the problem asks for it, `service`: `operational` and `degraded` (fractions of the mission) and `stop_rate` (safe stops per hour) ([design.md](design.md#risk-figure-options)). An application that is not safety-related has `safety_related: false`, and `pfh` leaves it out ([design.md](design.md#safety-related-outputs)) |
 
 `costs` may be left out when the problem has no cost model; the checker
 then fails its `cost` record. For a design with health scenarios, `period`
@@ -479,7 +479,7 @@ Files without them read as before and get the defaults. The reasons are in
 | `<recovery>` | `restart`, `transfer` | the migration delay of a node that recovers ([below](#recovery)) | none |
 | `<constraint>` | `degraded_period` | the period bound of the application in a degraded mode; `-1` unconstrained | `period` |
 | `<constraint>` | `fail_safe_period` | the period bound in a fail-safe mode (a pattern's fail-safe reaction, for example the doer/checker's); `-1` unconstrained | `period` |
-| `<constraint>` | `process_safety_time` | the bound on the takeover latency of the application: the lateness of the first correct output after the loss of any fault unit, from the due instant of the last output before it ([design.md](design.md#takeover-latency)); `-1` unconstrained. An application with one must have a sink actor | none |
+| `<constraint>` | `process_safety_time` | the bound on the takeover latency of the application: the lateness of the first correct output after the loss of any fault unit, from the due instant of the last output before it ([design.md](design.md#takeover-latency)); `-1` unconstrained. An application with one must have a sink actor, or one of its declared [`outputs`](#options-of-the-risk-figure), in each of its scenarios | none |
 
 An `<actor>` names `sil`, `loss` or both, and an actor appears at most once.
 As for the SIL, `application.actor` takes precedence over `actor`, and both
@@ -556,8 +556,8 @@ this table nor the next one names is an error.
 
 They refine the figure ([reasons](design.md#risk-figure-options)). Without
 them, or with the defaults, it is the same to the last digit.
-`data/risk/chain_options.yaml` uses all of those below but `coverage`; its
-values are illustrative.
+`data/risk/chain_options.yaml` uses all of those below but `coverage`,
+`outputs` and `safety_related`; its values are illustrative.
 
 ```xml
 <fcr_template name="channel" monetary="10" failure_rate="5e-6" coverage="0.99">
@@ -566,7 +566,8 @@ values are illustrative.
   <risk coverage="0.9" beta="0.02" mission_time="87600" repair_time="8" proof_test_interval="8760"
         dormancy="0.1" dormant_coverage="0.6" startup_failure="0.01"
         proof_test_coverage="0.9" failed_spare="unsafe" service="true"/>
-  <application name="uav" safe_state="false"/>
+  <application name="uav" safe_state="false" outputs="Stab"/>
+  <application name="video" safety_related="false"/>
 </safety>
 ```
 
@@ -582,9 +583,14 @@ values are illustrative.
 | `<risk>` | `service` | `true` adds the service measure to the figure | `false` |
 | `<application>` | `name` | the application that the element describes; at most one element per application | required |
 | `<application>` | `safe_state` | `false`: the application is not safe when it has stopped or runs in its fail-safe mode, so a detected loss that ends its function is dangerous | `true` |
+| `<application>` | `outputs` | the actors whose output is safety-related, separated by spaces or commas; they need not be sinks. The takeover latency is measured there, and only failures that can make one of them wrong, late or missing are dangerous ([design.md](design.md#safety-related-outputs)) | the sinks, and every actor counts |
+| `<application>` | `safety_related` | `false`: the application has no safety function; its figure is reported but left out of the design's sum. At least one application must be safety-related | `true` |
 
 `<application>` is an element of the safety specification. An application
-that the problem does not have is an error.
+or an output actor that the problem does not have is an error, and so are
+`outputs` on an application that is not safety-related. An unknown attribute
+of `<risk>` or `<application>` is an error too. `outputs` changes the
+takeover latency also when the problem states no `<risk>`.
 
 ## Pattern template with modes
 

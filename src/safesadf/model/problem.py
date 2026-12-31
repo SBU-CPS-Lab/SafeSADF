@@ -130,6 +130,38 @@ class Problem:
         loss = self.safety.loss
         return loss.get(f"{app}.{actor}", loss.get(actor, self.safety.default_loss))
 
+    def output_actors(self, app: str, scenario: str | None = None) -> tuple[str, ...]:
+        """The actors whose output counts as the application's output, in
+        the graph of a scenario: those of its declared safety-related outputs
+        that the graph has, or its sinks when none are declared
+        (docs/design.md#safety-related-outputs)."""
+        declared = self.safety.application(app).outputs
+        g = dict(self.graphs(app))[scenario]
+        if not declared:
+            return g.sinks
+        return tuple(a.name for a in g.actors if a.name in declared)
+
+    def safety_actors(self, app: str) -> frozenset[str]:
+        """The actors whose failure can make the application's output wrong
+        or late: those from which channels of any of its graphs lead to a
+        declared safety-related output; every actor when none are declared."""
+        graphs = [g for _, g in self.graphs(app)]
+        declared = self.safety.application(app).outputs
+        if not declared:
+            return frozenset(a.name for g in graphs for a in g.actors)
+        feeding: dict[str, set[str]] = {}
+        for g in graphs:
+            for c in g.channels:
+                feeding.setdefault(c.dst, set()).add(c.src)
+        found: set[str] = set()
+        ahead = list(declared)
+        while ahead:
+            actor = ahead.pop()
+            if actor not in found:
+                found.add(actor)
+                ahead.extend(feeding.get(actor, ()))
+        return frozenset(found)
+
     def period_bound(self, app: str, mode: str = "nominal") -> int | None:
         """The period bound of an application in a mode of the kind ``mode``
         (docs/design.md#per-mode-timing); ``None``: unconstrained."""
@@ -237,6 +269,13 @@ class Problem:
             if name not in have:
                 raise InputError(f"{self._src('safety')}: names application {name!r}, which the "
                                  f"problem does not have. Its applications: {sorted(have)}")
+            strangers = sorted(set(self.safety.application(name).outputs)
+                               - set(self.application(name).actor_names))
+            if strangers:
+                raise InputError(f"{self._src('safety')}: application {name!r} has no actors "
+                                 f"{strangers}, which are named as its outputs")
+        if not any(self.safety.application(n).safety_related for n in have):
+            raise InputError(f"{self._src('safety')}: no application is safety-related")
         if self.cost_model is not None and self.safety.cost_profile is not None \
                 and self.safety.cost_profile not in self.cost_model.profiles:
             raise InputError(f"{self._src('safety')}: cost_profile={self.safety.cost_profile!r} "
@@ -251,10 +290,14 @@ class Problem:
         if named and not named & have:
             raise InputError(f"{self._src('constraints')}: names {sorted(named)}, "
                              f"none of which is an application of this problem {sorted(have)}")
-        # The takeover latency is measured at the application's sinks.
-        for app, scenario, g in self._all_graphs():
-            if self.constraints.pst(app) is not None and not g.sinks:
+        # The takeover latency is measured at the application's outputs.
+        for app, scenario, _ in self._all_graphs():
+            if self.constraints.pst(app) is not None and not self.output_actors(app, scenario):
                 where = "" if scenario is None else f" in scenario {scenario!r}"
+                if self.safety.application(app).outputs:
+                    raise InputError(f"{self._src('safety')}: application {app!r} has a "
+                                     f"process_safety_time but none of its safety-related "
+                                     f"outputs{where}, so its output time is not defined")
                 raise InputError(f"{self._src('constraints')}: application {app!r} has a "
                                  f"process_safety_time but no sink actor{where} (every actor "
                                  f"has a channel to another), so its output time is not defined")
